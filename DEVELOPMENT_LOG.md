@@ -9,8 +9,15 @@
 - [x] Se persistió en `config/settings.txt` como `opacity=20`.
 - [x] Verificado con patrón: 0 deja ver el fondo, 20 lo mezcla, 40 lo tapa; el click del slider cambia el valor y se guarda.
 
-- [] Reemplazar Opacity por Opacidad y moverlo al margen del inicio de la barra de control. Lo mismo que el nivel de opacidad (valor) que debería estar indentado a derecha, al final de la barra.
-- [] La indexación de ejecutables podría realizarse en múltiples hilos, para que demore menos (digamos unos 5 hilos, si es que ahora no esta haciendose de esa forma)
-- [] La ventana puede ser movible, o es muy complicado?
-- [] Podría incluirse un ícono en el rincón derecho inferior con un signo de pregunta al cual su uno se posa sobre él con el mouse se muestre una pequeña ventana de ayuda con los parámetros y combinaciones de teclas, a hodo de ayuda? El estilo, debería ser del mismo tipo de la ventana principal, con el mismo nivel de opacidad.
+[31-12-2026 17:45] Version 1.5 (build .21):
+- [x] Opacidad renombrado; control a la izquierda y valor al final de la barra.
+- [x] Escaneo de ejecutables con hasta 5 hilos.
+- [x] Ventana movable por el borde superior/laterales.
+- [x] Botón ? con ayuda al hover.
+- [x] Verificado: slider nuevo cambia y guarda (36), ayuda aparece al hover, arrastre mueve la ventana, 0/20/40 con patrón.
+
+- [x] Reemplazar Opacity por Opacidad y moverlo al margen del inicio de la barra de control. Lo mismo que el nivel de opacidad (valor) que debería estar indentado a derecha, al final de la barra.
+- [x] La indexación de ejecutables podría realizarse en múltiples hilos, para que demore menos (digamos unos 5 hilos, si es que ahora no esta haciendose de esa forma)
+- [x] La ventana puede ser movible, o es muy complicado?
+- [x] Podría incluirse un ícono en el rincón derecho inferior con un signo de pregunta al cual su uno se posa sobre él con el mouse se muestre una pequeña ventana de ayuda con los parámetros y combinaciones de teclas, a hodo de ayuda? El estilo, debería ser del mismo tipo de la ventana principal, con el mismo nivel de opacidad.
 

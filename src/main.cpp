@@ -27,7 +27,7 @@
 namespace fs = std::filesystem;
 
 const wchar_t kWindowClass[] = L"CFGBarWindow";
-wchar_t kBuild[] = L"2026-12-31.20";
+wchar_t kBuild[] = L"2026-12-31.21";
 
 namespace {
 
@@ -64,6 +64,7 @@ IDWriteFactory* g_dwrite = nullptr;
 IDWriteTextFormat* g_searchFormat = nullptr;
 IDWriteTextFormat* g_textFormat = nullptr;
 IDWriteTextFormat* g_smallFormat = nullptr;
+IDWriteTextFormat* g_smallRightFormat = nullptr;
 
 ID2D1SolidColorBrush* g_panelBrush = nullptr;
 ID2D1SolidColorBrush* g_searchBrush = nullptr;
@@ -74,6 +75,8 @@ ID2D1SolidColorBrush* g_mutedBrush = nullptr;
 ID2D1SolidColorBrush* g_badgeBrush = nullptr;
 ID2D1SolidColorBrush* g_borderBrush = nullptr;
 ID2D1SolidColorBrush* g_d2dBgBrush = nullptr;
+ID2D1SolidColorBrush* g_helpBrush = nullptr;
+bool g_helpHover = false;
 
 std::vector<AppEntry> g_apps;
 std::vector<const AppEntry*> g_results;
@@ -86,7 +89,7 @@ std::wstring g_status;
 bool g_shouldQuit = false;
 bool g_useAcrylic = false;
 int g_blurRadius = 20;
-bool g_blurDragging = false;
+bool gOpacityDragging = false;
 
 bool supportsSystemBackdrop();
 void applyWindowBackdrop(HWND, bool);
@@ -134,7 +137,8 @@ int loadBlurRadius() {
         if (line.empty() || line[0] == L'#') continue;
         const auto equals = line.find(L'=');
         if (equals == std::wstring::npos) continue;
-        if (line.substr(0, equals) != L"opacity") continue;
+        if (line.substr(0, equals) != L"opacidad" &&
+        line.substr(0, equals) != L"opacity") continue;
         wchar_t* end = nullptr;
         const long value = std::wcstol(line.c_str() + equals + 1, &end, 10);
         if (end != nullptr && *end == L'\0' && value >= 0 && value <= kMaxBlur) {
@@ -146,7 +150,7 @@ int loadBlurRadius() {
 
 void saveBlurRadius() {
     std::wofstream out(blurConfigPath(), std::ios::trunc);
-    if (out) out << L"opacity=" << g_blurRadius << L"\n";
+    if (out) out << L"opacidad=" << g_blurRadius << L"\n";
 }
 
 void diagLog(const std::wstring& message) {
@@ -467,7 +471,7 @@ void setBlurRadius(int value) {
     g_blurRadius = value;
     saveBlurRadius();
     applyBlurRadius(g_hwnd);
-    updateStatus(L"Opacity: " + std::to_wstring(g_blurRadius));
+    updateStatus(L"Opacidad: " + std::to_wstring(g_blurRadius));
     InvalidateRect(g_hwnd, nullptr, FALSE);
 }
 
@@ -574,9 +578,11 @@ void createTextFormats() {
     createTextFormat(g_dwrite, 22.0f, &g_searchFormat);
     createTextFormat(g_dwrite, 15.0f, &g_textFormat);
     createTextFormat(g_dwrite, 11.0f, &g_smallFormat);
+    createTextFormat(g_dwrite, 11.0f, &g_smallRightFormat);
     if (g_searchFormat) g_searchFormat->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
     if (g_textFormat) g_textFormat->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
     if (g_smallFormat) g_smallFormat->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
+    if (g_smallRightFormat) g_smallRightFormat->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING);
 }
 
 void ensureBrushes() {
@@ -593,6 +599,7 @@ void ensureBrushes() {
     make(&g_badgeBrush, D2D1::ColorF(0.35f, 0.62f, 1.0f, 0.22f));
     make(&g_borderBrush, D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.18f));
     make(&g_d2dBgBrush, D2D1::ColorF(0.055f, 0.075f, 0.12f, 0.0f));
+    make(&g_helpBrush, D2D1::ColorF(0.045f, 0.06f, 0.10f, 0.94f));
 }
 
 void drawText(ID2D1HwndRenderTarget* rt, IDWriteTextFormat* format,
@@ -612,37 +619,32 @@ void fillRounded(ID2D1HwndRenderTarget* rt, float x, float y, float w, float h,
     rt->FillRoundedRectangle(&rounded, brush);
 }
 
-bool pointInBlurControl(int x, int y, int width) {
-    const float left = static_cast<float>(width) - kBlurControlWidth;
-    return x >= left && x <= width - 20 && y >= 8 && y <= 8 + kBlurControlHeight;
+bool pointInOpacityControl(int x, int y, int width) {
+    return x >= 16 && x <= 304 && y >= 8 && y <= 62;
 }
 
-int blurFromX(int x, int width) {
-    const float controlX = static_cast<float>(width) - kBlurControlWidth;
-    const float labelW = 58.0f;
-    const float gap = 8.0f;
-    const float valueW = 44.0f;
-    const float trackX = controlX + labelW + gap;
-    const float trackW = kBlurControlWidth - labelW - gap - valueW;
-    if (trackW <= 0.0f) return g_blurRadius;
-    const float ratio = std::clamp((static_cast<float>(x) - trackX) / trackW, 0.0f, 1.0f);
+int opacityFromX(int x, int width) {
+    const float trackX = 20.0f;
+    const float trackEnd = 300.0f;
+    if (trackEnd <= trackX) return g_blurRadius;
+    const float ratio = std::clamp((static_cast<float>(x) - trackX) / (trackEnd - trackX), 0.0f, 1.0f);
     return static_cast<int>(ratio * kMaxBlur + 0.5f);
 }
 
-void drawBlurControl(int width) {
-    const float controlX = static_cast<float>(width) - kBlurControlWidth;
-    const float controlY = 14.0f;
-    const float labelW = 58.0f;
-    const float gap = 8.0f;
-    const float valueW = 44.0f;
-    const float trackX = controlX + labelW + gap;
-    const float trackW = kBlurControlWidth - labelW - gap - valueW;
-    const float trackY = controlY + 16.0f;
+void drawOpacityControl(int width) {
+    const float labelX = 18.0f;
+    const float labelY = 12.0f;
+    const float labelW = 110.0f;
+    const float trackX = 20.0f;
+    const float trackY = 38.0f;
+    const float trackW = 280.0f;
     const float trackH = 6.0f;
+    const float valueX = static_cast<float>(width) - 100.0f;
+    const float valueW = 80.0f;
     const float progress = static_cast<float>(g_blurRadius) / static_cast<float>(kMaxBlur);
 
-    drawText(g_rt, g_smallFormat, L"Opacity",
-             D2D1_RECT_F{controlX, controlY - 2.0f, controlX + labelW, controlY + 28.0f},
+    drawText(g_rt, g_smallFormat, L"Opacidad",
+             D2D1_RECT_F{labelX, labelY, labelX + labelW, labelY + 26.0f},
              g_mutedBrush);
     g_rt->FillRectangle(D2D1::RectF(trackX, trackY, trackX + trackW, trackY + trackH),
                         g_borderBrush);
@@ -650,9 +652,8 @@ void drawBlurControl(int width) {
                         g_selectedBrush);
     const float knobX = trackX + trackW * progress;
     g_rt->FillEllipse(D2D1_ELLIPSE{knobX, trackY + trackH / 2.0f, 5.0f, 5.0f}, g_accentBrush);
-    drawText(g_rt, g_smallFormat, std::to_wstring(g_blurRadius),
-             D2D1_RECT_F{trackX + trackW + 6.0f, controlY - 2.0f,
-                         trackX + trackW + valueW, controlY + 28.0f},
+    drawText(g_rt, g_smallRightFormat, std::to_wstring(g_blurRadius),
+             D2D1_RECT_F{valueX, labelY, valueX + valueW, labelY + 26.0f},
              g_accentBrush);
 }
 
@@ -697,9 +698,9 @@ void drawUI() {
 
     const std::wstring placeholder = L"Buscar aplicaciones…";
     const std::wstring& text = g_query.empty() ? placeholder : g_query;
-    const D2D1_RECT_F textRect{70.0f, 16.0f, width - kBlurControlWidth - 16.0f, 54.0f};
+    const D2D1_RECT_F textRect{320.0f, 16.0f, width - 120.0f, 54.0f};
     drawText(g_rt, g_searchFormat, text, textRect, g_query.empty() ? g_mutedBrush : g_textBrush);
-    drawBlurControl(static_cast<int>(width));
+    drawOpacityControl(static_cast<int>(width));
 
     if (g_calculator) {
         const D2D1_RECT_F rowRect{10.0f, kResultsTop, width - 10.0f, kResultsTop + kRowHeight - 7.0f};
@@ -796,8 +797,54 @@ void drawUI() {
             g_rt->DrawRectangle(D2D1::RectF(boxX, boxY, boxX + boxSize, boxY + boxSize), g_mutedBrush);
         }
         drawText(g_rt, g_smallFormat, L"Iniciar con Windows",
-                 D2D1_RECT_F{boxX + 20.0f, boxY - 3.0f, width - 20.0f, boxY + 22.0f}, g_mutedBrush);
+                 D2D1_RECT_F{boxX + 20.0f, boxY - 3.0f, width - 90.0f, boxY + 22.0f}, g_mutedBrush);
     }
+
+    const float iconSize = 22.0f;
+    const float iconX = width - 44.0f;
+    const float iconY = height - 30.0f;
+
+    if (g_helpHover && height >= 180.0f) {
+        float panelX = width - 330.0f;
+        float panelY = height - 220.0f;
+        float panelW = 300.0f;
+        float panelH = 190.0f;
+        if (panelY < 8.0f) panelY = 8.0f;
+        if (panelY + panelH > height - 8.0f) panelH = height - 8.0f - panelY;
+        fillRounded(g_rt, panelX, panelY, panelW, panelH, 12.0f, g_helpBrush);
+        g_rt->DrawRectangle(D2D1::RectF(panelX, panelY, panelX + panelW, panelY + panelH),
+                            g_borderBrush);
+        drawText(g_rt, g_textFormat, L"Ayuda",
+                 D2D1_RECT_F{panelX + 12.0f, panelY + 8.0f, panelX + 120.0f, panelY + 30.0f},
+                 g_textBrush);
+        const float lineY = panelY + 34.0f;
+        const float lineH = 18.0f;
+        drawText(g_rt, g_smallFormat, L"Opacidad: 0 a 40",
+                 D2D1_RECT_F{panelX + 12.0f, lineY, panelX + panelW - 12.0f, lineY + lineH},
+                 g_mutedBrush);
+        drawText(g_rt, g_smallFormat, L"Ctrl+Alt+←/→: ajustar",
+                 D2D1_RECT_F{panelX + 12.0f, lineY + lineH, panelX + panelW - 12.0f, lineY + 2 * lineH},
+                 g_mutedBrush);
+        drawText(g_rt, g_smallFormat, L"Ctrl+Alt+0: reset 20",
+                 D2D1_RECT_F{panelX + 12.0f, lineY + 2 * lineH, panelX + panelW - 12.0f, lineY + 3 * lineH},
+                 g_mutedBrush);
+        drawText(g_rt, g_smallFormat, L"Ctrl+Enter: abrir como administrador",
+                 D2D1_RECT_F{panelX + 12.0f, lineY + 3 * lineH, panelX + panelW - 12.0f, lineY + 4 * lineH},
+                 g_mutedBrush);
+        drawText(g_rt, g_smallFormat, L"Ctrl+Alt+Q: salir",
+                 D2D1_RECT_F{panelX + 12.0f, lineY + 4 * lineH, panelX + panelW - 12.0f, lineY + 5 * lineH},
+                 g_mutedBrush);
+        drawText(g_rt, g_smallFormat, L"Arrastrar el borde superior: mover",
+                 D2D1_RECT_F{panelX + 12.0f, lineY + 5 * lineH, panelX + panelW - 12.0f, lineY + 6 * lineH},
+                 g_mutedBrush);
+    }
+
+    fillRounded(g_rt, iconX, iconY, iconSize, iconSize, 10.0f, g_helpBrush);
+    g_rt->DrawRectangle(D2D1::RectF(iconX, iconY, iconX + iconSize, iconY + iconSize),
+                        g_borderBrush);
+    drawText(g_rt, g_textFormat, L"?",
+             D2D1_RECT_F{iconX - 2.0f, iconY - 4.0f, iconX + iconSize + 2.0f, iconY + iconSize + 4.0f},
+             g_textBrush);
 }
 
 bool supportsSystemBackdrop() {
@@ -846,6 +893,16 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
     switch (message) {
         case WM_NCCALCSIZE:
             break;
+        case WM_NCHITTEST: {
+            POINT screen{LOWORD(lParam), HIWORD(lParam)};
+            ScreenToClient(hwnd, &screen);
+            RECT client;
+            GetClientRect(hwnd, &client);
+            if (screen.y >= 0 && screen.y < 12) return HTCAPTION;
+            if (screen.x >= 0 && screen.x < 8) return HTCAPTION;
+            if (screen.x >= client.right - 8 && screen.x <= client.right) return HTCAPTION;
+            break;
+        }
         case WM_CREATE: {
             diagLog(L"WM_CREATE");
             g_hwnd = hwnd;
@@ -1008,11 +1065,19 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
             POINT point{LOWORD(lParam), HIWORD(lParam)};
             RECT client;
             GetClientRect(hwnd, &client);
-            if (g_blurDragging) {
-                const int left = client.right - kBlurControlWidth;
-                const int x = std::clamp(static_cast<int>(point.x), left, static_cast<int>(client.right) - 20);
-                setBlurRadius(blurFromX(x, client.right));
+            if (gOpacityDragging) {
+                const int x = std::clamp(static_cast<int>(point.x), 20, 300);
+                setBlurRadius(opacityFromX(x, client.right));
                 return 0;
+            }
+            const float iconX = client.right - 44.0f;
+            const float iconY = client.bottom - 30.0f;
+            const float iconSize = 22.0f;
+            const bool helpHover = point.x >= iconX - 4.0f && point.x <= iconX + iconSize + 4.0f &&
+                                   point.y >= iconY - 4.0f && point.y <= iconY + iconSize + 4.0f;
+            if (helpHover != g_helpHover) {
+                g_helpHover = helpHover;
+                InvalidateRect(hwnd, nullptr, FALSE);
             }
             const int maxRows = std::max(1, (static_cast<int>(client.bottom) - kResultsTop - kFooterHeight) / kRowHeight);
             int row = -1;
@@ -1031,9 +1096,18 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
             POINT point{LOWORD(lParam), HIWORD(lParam)};
             RECT client;
             GetClientRect(hwnd, &client);
-            if (pointInBlurControl(point.x, point.y, client.right)) {
-                g_blurDragging = true;
-                setBlurRadius(blurFromX(point.x, client.right));
+            const float iconX = client.right - 44.0f;
+            const float iconY = client.bottom - 30.0f;
+            const float iconSize = 22.0f;
+            if (point.x >= iconX - 4.0f && point.x <= iconX + iconSize + 4.0f &&
+                point.y >= iconY - 4.0f && point.y <= iconY + iconSize + 4.0f) {
+                g_helpHover = !g_helpHover;
+                InvalidateRect(hwnd, nullptr, FALSE);
+                return 0;
+            }
+            if (pointInOpacityControl(point.x, point.y, client.right)) {
+                gOpacityDragging = true;
+                setBlurRadius(opacityFromX(point.x, client.right));
                 return 0;
             }
             if (point.y >= client.bottom - kFooterHeight &&
@@ -1052,7 +1126,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
             return 0;
         }
         case WM_LBUTTONUP:
-            if (g_blurDragging) g_blurDragging = false;
+            if (gOpacityDragging) gOpacityDragging = false;
             ReleaseCapture();
             return 0;
         case kScanDoneMessage: {
@@ -1120,6 +1194,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
             if (g_searchFormat) g_searchFormat->Release();
             if (g_textFormat) g_textFormat->Release();
             if (g_smallFormat) g_smallFormat->Release();
+    if (g_smallRightFormat) g_smallRightFormat->Release();
             if (g_panelBrush) g_panelBrush->Release();
             if (g_searchBrush) g_searchBrush->Release();
             if (g_selectedBrush) g_selectedBrush->Release();
@@ -1128,6 +1203,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
             if (g_mutedBrush) g_mutedBrush->Release();
             if (g_badgeBrush) g_badgeBrush->Release();
             if (g_d2dBgBrush) g_d2dBgBrush->Release();
+            if (g_helpBrush) g_helpBrush->Release();
             if (g_dwrite) g_dwrite->Release();
             if (g_factory) g_factory->Release();
             PostQuitMessage(0);

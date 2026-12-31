@@ -8,6 +8,7 @@
 #include <fstream>
 #include <set>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -340,22 +341,44 @@ void scanDirectory(const fs::path& directory, std::vector<AppEntry>& apps,
 }
 
 std::vector<AppEntry> discoverExecutables() {
-    std::vector<AppEntry> apps;
-    std::set<std::wstring> seen;
-    bool stopped = false;
-
     const DWORD drives = GetLogicalDrives();
+    std::vector<fs::path> roots;
     for (DWORD drive = 0; drive < 26; ++drive) {
         if ((drives & (1u << drive)) == 0) continue;
 
         wchar_t rootBuffer[4] = {static_cast<wchar_t>(L'A' + drive), L':', L'\\', L'\0'};
         const fs::path root(rootBuffer);
         if (GetDriveTypeW(root.c_str()) != DRIVE_FIXED) continue;
-
-        scanDirectory(root, apps, seen, stopped);
-        if (stopped) break;
+        roots.push_back(root);
     }
 
+    const unsigned workerCount = static_cast<unsigned>(std::min<size_t>(5, roots.size()));
+    std::vector<std::vector<AppEntry>> partial(workerCount);
+    std::vector<std::thread> workers;
+    workers.reserve(workerCount);
+
+    for (unsigned worker = 0; worker < workerCount; ++worker) {
+        workers.emplace_back([&, worker] {
+            try {
+                std::vector<AppEntry> localApps;
+                std::set<std::wstring> localSeen;
+                bool stopped = false;
+                for (size_t index = worker; index < roots.size() && !stopped; index += workerCount) {
+                    scanDirectory(roots[index], localApps, localSeen, stopped);
+                }
+                partial[worker] = std::move(localApps);
+            } catch (...) {
+                partial[worker].clear();
+            }
+        });
+    }
+    for (auto& thread : workers) thread.join();
+
+    std::vector<AppEntry> apps;
+    std::set<std::wstring> seen;
+    for (auto& batch : partial) {
+        for (auto& app : batch) addApp(apps, seen, std::move(app));
+    }
     return apps;
 }
 
