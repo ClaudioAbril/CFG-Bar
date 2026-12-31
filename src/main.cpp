@@ -3,6 +3,7 @@
 #include <d2d1.h>
 #include <dwrite.h>
 #include <dxgi1_2.h>
+#include <dwmapi.h>
 #include <shellapi.h>
 #include <winternl.h>
 
@@ -10,6 +11,7 @@
 #include <algorithm>
 #include <cwchar>
 #include <exception>
+#include <filesystem>
 #include <fstream>
 #include <set>
 #include <string>
@@ -22,8 +24,10 @@
 #include "launch.h"
 #include "search.h"
 
+namespace fs = std::filesystem;
+
 const wchar_t kWindowClass[] = L"CFGBarWindow";
-wchar_t kBuild[] = L"2026-12-30.15";
+wchar_t kBuild[] = L"2026-12-31.20";
 
 namespace {
 
@@ -32,6 +36,9 @@ constexpr int kResultsTop = 76;
 constexpr int kFooterHeight = 46;
 constexpr int kSearchOnlyHeight = 96;
 constexpr int kMaxRows = 12;
+constexpr int kMaxBlur = 40;
+constexpr int kBlurControlWidth = 300;
+constexpr int kBlurControlHeight = 48;
 
 #ifndef DWMWA_SYSTEMBACKDROP_TYPE
 #define DWMWA_SYSTEMBACKDROP_TYPE 38
@@ -66,6 +73,7 @@ ID2D1SolidColorBrush* g_textBrush = nullptr;
 ID2D1SolidColorBrush* g_mutedBrush = nullptr;
 ID2D1SolidColorBrush* g_badgeBrush = nullptr;
 ID2D1SolidColorBrush* g_borderBrush = nullptr;
+ID2D1SolidColorBrush* g_d2dBgBrush = nullptr;
 
 std::vector<AppEntry> g_apps;
 std::vector<const AppEntry*> g_results;
@@ -77,6 +85,8 @@ std::wstring g_status;
 
 bool g_shouldQuit = false;
 bool g_useAcrylic = false;
+int g_blurRadius = 20;
+bool g_blurDragging = false;
 
 bool supportsSystemBackdrop();
 void applyWindowBackdrop(HWND, bool);
@@ -106,6 +116,37 @@ std::wstring widen(const char* text) {
     std::wstring result(static_cast<size_t>(length - 1), L'\0');
     MultiByteToWideChar(CP_UTF8, 0, text, -1, result.data(), length);
     return result;
+}
+
+fs::path blurConfigPath() {
+    wchar_t modulePath[MAX_PATH];
+    const DWORD length = GetModuleFileNameW(nullptr, modulePath, MAX_PATH);
+    if (length == 0) return fs::path(L"config") / L"settings.txt";
+    return fs::path(modulePath).parent_path() / L"config" / L"settings.txt";
+}
+
+int loadBlurRadius() {
+    std::wifstream in(blurConfigPath());
+    if (!in) return 20;
+    std::wstring line;
+    while (std::getline(in, line)) {
+        line = trim(line);
+        if (line.empty() || line[0] == L'#') continue;
+        const auto equals = line.find(L'=');
+        if (equals == std::wstring::npos) continue;
+        if (line.substr(0, equals) != L"opacity") continue;
+        wchar_t* end = nullptr;
+        const long value = std::wcstol(line.c_str() + equals + 1, &end, 10);
+        if (end != nullptr && *end == L'\0' && value >= 0 && value <= kMaxBlur) {
+            return static_cast<int>(value);
+        }
+    }
+    return 20;
+}
+
+void saveBlurRadius() {
+    std::wofstream out(blurConfigPath(), std::ios::trunc);
+    if (out) out << L"opacity=" << g_blurRadius << L"\n";
 }
 
 void diagLog(const std::wstring& message) {
@@ -191,6 +232,12 @@ void refreshResults() {
     } else {
         g_calculatorError.clear();
         g_results = searchApps(g_query, g_apps);
+        if (trimmed.find(L"whatsapp") != std::wstring::npos) {
+            for (const auto* app : g_results) {
+                diagLog(L"result name=" + app->name + L" target=" + app->target +
+                        L" kind=" + app->kind);
+            }
+        }
         if (g_results.empty()) g_selected = 0;
         else g_selected = g_selected >= g_results.size() ? 0 : g_selected;
     }
@@ -357,12 +404,16 @@ void updateStatus(const std::wstring& message) {
 
 void launchSelected(bool admin) {
     if (g_calculator) {
+        diagLog(L"calc enter qlen=" + std::to_wstring(trim(g_query).size()) +
+                L" value=" + std::to_wstring(g_calculatorValue) +
+                L" error=" + g_calculatorError);
         if (!g_calculatorError.empty()) {
             updateStatus(L"Error: " + g_calculatorError);
             return;
         }
 
         if (OpenClipboard(g_hwnd)) {
+            diagLog(L"calc clipboard open=1");
             EmptyClipboard();
             const std::wstring text = formatCalculatorResult(g_calculatorValue);
             const size_t bytes = (text.size() + 1) * sizeof(wchar_t);
@@ -374,14 +425,18 @@ void launchSelected(bool admin) {
                     destination[text.size()] = L'\0';
                     GlobalUnlock(handle);
                     if (SetClipboardData(CF_UNICODETEXT, handle) != nullptr) {
+                        diagLog(L"calc clipboard set=1");
+                        CloseClipboard();
                         updateStatus(L"Copiado: " + text);
                         return;
                     }
                 }
                 GlobalFree(handle);
             }
+            CloseClipboard();
         }
         updateStatus(L"No se pudo copiar el resultado.");
+        diagLog(L"calc clipboard open=0 set=0");
         return;
     }
 
@@ -402,6 +457,22 @@ void toggleAutostart() {
     updateStatus(g_autostart ? L"Autoinicio activado."
                             : L"Autoinicio desactivado.");
     InvalidateRect(g_hwnd, nullptr, FALSE);
+}
+
+void applyBlurRadius(HWND hwnd);
+
+void setBlurRadius(int value) {
+    value = std::clamp(value, 0, kMaxBlur);
+    if (value == g_blurRadius) return;
+    g_blurRadius = value;
+    saveBlurRadius();
+    applyBlurRadius(g_hwnd);
+    updateStatus(L"Opacity: " + std::to_wstring(g_blurRadius));
+    InvalidateRect(g_hwnd, nullptr, FALSE);
+}
+
+void adjustBlur(int delta) {
+    setBlurRadius(g_blurRadius + delta);
 }
 
 void rebuildApps() {
@@ -513,14 +584,15 @@ void ensureBrushes() {
     auto make = [&](ID2D1SolidColorBrush** out, D2D1::ColorF color) {
         if (*out == nullptr) g_rt->CreateSolidColorBrush(color, out);
     };
-    make(&g_panelBrush, D2D1::ColorF(0.055f, 0.075f, 0.12f, 0.88f));
-    make(&g_searchBrush, D2D1::ColorF(0.10f, 0.12f, 0.17f, 0.76f));
+    make(&g_panelBrush, D2D1::ColorF(0.055f, 0.075f, 0.12f, 0.0f));
+    make(&g_searchBrush, D2D1::ColorF(0.10f, 0.12f, 0.17f, 0.0f));
     make(&g_selectedBrush, D2D1::ColorF(0.35f, 0.62f, 1.0f, 0.30f));
     make(&g_accentBrush, D2D1::ColorF(0.42f, 0.72f, 1.0f, 1.0f));
     make(&g_textBrush, D2D1::ColorF(0.93f, 0.95f, 0.98f, 1.0f));
     make(&g_mutedBrush, D2D1::ColorF(0.62f, 0.68f, 0.76f, 1.0f));
     make(&g_badgeBrush, D2D1::ColorF(0.35f, 0.62f, 1.0f, 0.22f));
     make(&g_borderBrush, D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.18f));
+    make(&g_d2dBgBrush, D2D1::ColorF(0.055f, 0.075f, 0.12f, 0.0f));
 }
 
 void drawText(ID2D1HwndRenderTarget* rt, IDWriteTextFormat* format,
@@ -540,6 +612,64 @@ void fillRounded(ID2D1HwndRenderTarget* rt, float x, float y, float w, float h,
     rt->FillRoundedRectangle(&rounded, brush);
 }
 
+bool pointInBlurControl(int x, int y, int width) {
+    const float left = static_cast<float>(width) - kBlurControlWidth;
+    return x >= left && x <= width - 20 && y >= 8 && y <= 8 + kBlurControlHeight;
+}
+
+int blurFromX(int x, int width) {
+    const float controlX = static_cast<float>(width) - kBlurControlWidth;
+    const float labelW = 58.0f;
+    const float gap = 8.0f;
+    const float valueW = 44.0f;
+    const float trackX = controlX + labelW + gap;
+    const float trackW = kBlurControlWidth - labelW - gap - valueW;
+    if (trackW <= 0.0f) return g_blurRadius;
+    const float ratio = std::clamp((static_cast<float>(x) - trackX) / trackW, 0.0f, 1.0f);
+    return static_cast<int>(ratio * kMaxBlur + 0.5f);
+}
+
+void drawBlurControl(int width) {
+    const float controlX = static_cast<float>(width) - kBlurControlWidth;
+    const float controlY = 14.0f;
+    const float labelW = 58.0f;
+    const float gap = 8.0f;
+    const float valueW = 44.0f;
+    const float trackX = controlX + labelW + gap;
+    const float trackW = kBlurControlWidth - labelW - gap - valueW;
+    const float trackY = controlY + 16.0f;
+    const float trackH = 6.0f;
+    const float progress = static_cast<float>(g_blurRadius) / static_cast<float>(kMaxBlur);
+
+    drawText(g_rt, g_smallFormat, L"Opacity",
+             D2D1_RECT_F{controlX, controlY - 2.0f, controlX + labelW, controlY + 28.0f},
+             g_mutedBrush);
+    g_rt->FillRectangle(D2D1::RectF(trackX, trackY, trackX + trackW, trackY + trackH),
+                        g_borderBrush);
+    g_rt->FillRectangle(D2D1::RectF(trackX, trackY, trackX + trackW * progress, trackY + trackH),
+                        g_selectedBrush);
+    const float knobX = trackX + trackW * progress;
+    g_rt->FillEllipse(D2D1_ELLIPSE{knobX, trackY + trackH / 2.0f, 5.0f, 5.0f}, g_accentBrush);
+    drawText(g_rt, g_smallFormat, std::to_wstring(g_blurRadius),
+             D2D1_RECT_F{trackX + trackW + 6.0f, controlY - 2.0f,
+                         trackX + trackW + valueW, controlY + 28.0f},
+             g_accentBrush);
+}
+
+void applyBlurRadius(HWND hwnd) {
+    if (!hwnd) return;
+    LONG_PTR ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+    if (!(ex & WS_EX_LAYERED)) {
+        SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex | WS_EX_LAYERED);
+    }
+    if (g_blurRadius == 0) {
+        SetLayeredWindowAttributes(hwnd, RGB(0, 0, 0), 255, LWA_COLORKEY);
+    } else {
+        SetLayeredWindowAttributes(hwnd, 0, (g_blurRadius * 255) / kMaxBlur, LWA_ALPHA);
+    }
+    diagLog(std::wstring(L"opacity=") + std::to_wstring(g_blurRadius));
+}
+
 void drawUI() {
     if (g_rt == nullptr) return;
 
@@ -548,11 +678,15 @@ void drawUI() {
     const FLOAT height = size.height;
     const bool showResultsArea = !trim(g_query).empty() || g_calculator;
 
-    g_rt->Clear(D2D1::ColorF(0.055f, 0.067f, 0.09f, 1.0f));
+    g_rt->Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 1.0f));
 
     D2D1_RECT_F backgroundRect{0.0f, 0.0f, width, height};
     const D2D1_ROUNDED_RECT background{backgroundRect, 24.0f, 24.0f};
-    g_rt->FillRoundedRectangle(&background, g_panelBrush);
+    if (g_d2dBgBrush != nullptr) {
+        const float bgAlpha = (g_blurRadius == 0) ? 0.0f : 1.0f;
+        g_d2dBgBrush->SetColor(D2D1::ColorF(0.055f, 0.075f, 0.12f, bgAlpha));
+        g_rt->FillRectangle(&backgroundRect, g_d2dBgBrush);
+    }
     if (g_borderBrush != nullptr) g_rt->DrawRoundedRectangle(&background, g_borderBrush);
 
     const D2D1_RECT_F accent{0.0f, 0.0f, width, 3.0f};
@@ -563,8 +697,9 @@ void drawUI() {
 
     const std::wstring placeholder = L"Buscar aplicaciones…";
     const std::wstring& text = g_query.empty() ? placeholder : g_query;
-    const D2D1_RECT_F textRect{70.0f, 16.0f, width - 100.0f, 54.0f};
+    const D2D1_RECT_F textRect{70.0f, 16.0f, width - kBlurControlWidth - 16.0f, 54.0f};
     drawText(g_rt, g_searchFormat, text, textRect, g_query.empty() ? g_mutedBrush : g_textBrush);
+    drawBlurControl(static_cast<int>(width));
 
     if (g_calculator) {
         const D2D1_RECT_F rowRect{10.0f, kResultsTop, width - 10.0f, kResultsTop + kRowHeight - 7.0f};
@@ -689,11 +824,6 @@ void applyWindowBackdrop(HWND hwnd, bool acrylic) {
     if (!hwnd) return;
 
     if (acrylic) {
-        LONG_PTR ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-        if (ex & WS_EX_LAYERED) {
-            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex & ~WS_EX_LAYERED);
-        }
-
         BOOL dark = TRUE;
         DwmSetWindowAttribute(hwnd, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark, sizeof(dark));
 
@@ -707,19 +837,14 @@ void applyWindowBackdrop(HWND hwnd, bool acrylic) {
         diagLog(L"backdrop acrylic extend=" + std::to_wstring(static_cast<LONG>(hrExtend)) +
                 L" set=" + std::to_wstring(static_cast<LONG>(hrBackdrop)));
     } else {
-        LONG_PTR ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-        if (!(ex & WS_EX_LAYERED)) {
-            SetWindowLongPtrW(hwnd, GWL_EXSTYLE, ex | WS_EX_LAYERED);
-        }
-        SetLayeredWindowAttributes(hwnd, 0, 210, LWA_ALPHA);
-        diagLog(L"backdrop layered=210");
+        applyBlurRadius(hwnd);
+        diagLog(L"backdrop opacity alpha");
     }
 }
 
 LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) {
     switch (message) {
         case WM_NCCALCSIZE:
-            if (g_useAcrylic && wParam) return 0;
             break;
         case WM_CREATE: {
             diagLog(L"WM_CREATE");
@@ -814,6 +939,24 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
                         InvalidateRect(g_hwnd, nullptr, FALSE);
                     }
                     return 0;
+                case VK_LEFT:
+                    if ((GetKeyState(VK_CONTROL) & 0x8000) && (GetKeyState(VK_MENU) & 0x8000)) {
+                        adjustBlur(-4);
+                        return 0;
+                    }
+                    break;
+                case VK_RIGHT:
+                    if ((GetKeyState(VK_CONTROL) & 0x8000) && (GetKeyState(VK_MENU) & 0x8000)) {
+                        adjustBlur(4);
+                        return 0;
+                    }
+                    break;
+                case '0':
+                    if ((GetKeyState(VK_CONTROL) & 0x8000) && (GetKeyState(VK_MENU) & 0x8000)) {
+                        setBlurRadius(20);
+                        return 0;
+                    }
+                    break;
                 case VK_UP:
                     if (!g_results.empty()) {
                         g_selected = (g_selected + g_results.size() - 1) % g_results.size();
@@ -865,6 +1008,12 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
             POINT point{LOWORD(lParam), HIWORD(lParam)};
             RECT client;
             GetClientRect(hwnd, &client);
+            if (g_blurDragging) {
+                const int left = client.right - kBlurControlWidth;
+                const int x = std::clamp(static_cast<int>(point.x), left, static_cast<int>(client.right) - 20);
+                setBlurRadius(blurFromX(x, client.right));
+                return 0;
+            }
             const int maxRows = std::max(1, (static_cast<int>(client.bottom) - kResultsTop - kFooterHeight) / kRowHeight);
             int row = -1;
             if (point.y >= kResultsTop && point.y < kResultsTop + maxRows * kRowHeight) {
@@ -882,6 +1031,11 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
             POINT point{LOWORD(lParam), HIWORD(lParam)};
             RECT client;
             GetClientRect(hwnd, &client);
+            if (pointInBlurControl(point.x, point.y, client.right)) {
+                g_blurDragging = true;
+                setBlurRadius(blurFromX(point.x, client.right));
+                return 0;
+            }
             if (point.y >= client.bottom - kFooterHeight &&
                 point.x > client.right - 260 && point.x < client.right - 170) {
                 toggleAutostart();
@@ -898,6 +1052,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
             return 0;
         }
         case WM_LBUTTONUP:
+            if (g_blurDragging) g_blurDragging = false;
             ReleaseCapture();
             return 0;
         case kScanDoneMessage: {
@@ -972,6 +1127,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
             if (g_textBrush) g_textBrush->Release();
             if (g_mutedBrush) g_mutedBrush->Release();
             if (g_badgeBrush) g_badgeBrush->Release();
+            if (g_d2dBgBrush) g_d2dBgBrush->Release();
             if (g_dwrite) g_dwrite->Release();
             if (g_factory) g_factory->Release();
             PostQuitMessage(0);
@@ -987,9 +1143,11 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
 int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int nCmdShow) {
     diagLog(L"start");
     diagLog(std::wstring(L"build ") + kBuild);
+    g_blurRadius = loadBlurRadius();
+    diagLog(L"opacity=" + std::to_wstring(g_blurRadius));
     SetProcessDPIAware();
 
-    HANDLE instanceMutex = CreateMutexW(nullptr, TRUE, L"Local\\CFG-Bar-SingleInstance");
+    HANDLE instanceMutex = CreateMutexW(nullptr, TRUE, L"Local\\CFG-Bar-Test-SingleInstance");
     if (instanceMutex != nullptr && GetLastError() == ERROR_ALREADY_EXISTS) {
         diagLog(L"duplicate instance");
         HWND existing = nullptr;
@@ -1035,11 +1193,10 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int nCmdShow) {
     const int x = monitor.rcWork.left + (monitor.rcWork.right - monitor.rcWork.left - width) / 2;
     const int y = monitor.rcWork.top + 80;
 
-    g_useAcrylic = supportsSystemBackdrop();
-    DWORD exStyle = WS_EX_TOPMOST | WS_EX_TOOLWINDOW;
+    g_useAcrylic = false;
+    DWORD exStyle = WS_EX_TOPMOST;
     DWORD windowStyle = WS_POPUP;
-    if (g_useAcrylic) windowStyle |= WS_CAPTION;
-    else exStyle |= WS_EX_LAYERED;
+    if (!g_useAcrylic) exStyle |= WS_EX_LAYERED;
 
     g_hwnd = CreateWindowExW(
         exStyle,

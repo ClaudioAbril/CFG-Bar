@@ -10,4 +10,5 @@ if not exist dist mkdir dist
 copy /y CFG-Bar.exe dist\CFG-Bar.exe >nul
 if not exist dist\config mkdir dist\config
 copy /y config\apps.txt dist\config\apps.txt >nul
+copy /y config\settings.txt dist\config\settings.txt >nul
 echo Build OK: CFG-Bar.exe

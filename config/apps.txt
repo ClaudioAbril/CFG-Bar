@@ -5,3 +5,5 @@ PowerShell | script | C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe 
 Basalt Manager | script | C:\Users\Usuario\AppData\Local\Basalt\Manager\start.bat | | | 0 | basalt,manager | Basalt
 Basalt Inicios | script | C:\IA\Configuraciones\Basalt\Inicios\start.bat | | | 0 | basalt,inicios | Basalt
 Basalt Server | script | C:\IA\start.bat | | | 0 | basalt,server | Basalt
+# App de Store (UWP): se lanza por shell:AppsFolder.
+WhatsApp | store | explorer.exe | | shell:AppsFolder\5319275A.WhatsAppDesktop_cv1g1gvanyjgm | 0 | whatsapp,wa,whatsapp web | Mensajería
