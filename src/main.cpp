@@ -27,7 +27,7 @@
 namespace fs = std::filesystem;
 
 const wchar_t kWindowClass[] = L"CFGBarWindow";
-wchar_t kBuild[] = L"2026-12-31.26";
+wchar_t kBuild[] = L"2026-12-31.27";
 
 namespace {
 
@@ -101,9 +101,11 @@ void applyWindowBackdrop(HWND, bool);
 
 constexpr UINT kScanDoneMessage = WM_APP + 1;
 constexpr UINT kScanErrorMessage = WM_APP + 2;
+constexpr UINT kScanTimer = WM_APP + 3;
 std::vector<AppEntry> g_diskApps;
 std::atomic<bool> g_scanRunning{false};
 std::atomic<bool> g_scanCancel{false};
+int g_scanFrame = 0;
 
 bool g_calculator = false;
 double g_calculatorValue = 0.0;
@@ -563,6 +565,8 @@ void startDiskScan() {
 
     g_scanCancel.store(false);
     g_scanRunning.store(true);
+    g_scanFrame = 0;
+    SetTimer(g_hwnd, kScanTimer, 120, nullptr);
     updateStatus(L"Buscando ejecutables…");
 
     std::thread([] {
@@ -608,6 +612,7 @@ void handleScanDone(std::vector<AppEntry>* results) {
         if (results != nullptr) {
             g_diskApps = std::move(*results);
             delete results;
+            KillTimer(g_hwnd, kScanTimer);
             rebuildApps();
             updateStatus(L"Aplicaciones: " + std::to_wstring(g_apps.size()) +
                          L" (" + std::to_wstring(g_diskApps.size()) + L" ejecutables)");
@@ -904,8 +909,14 @@ void drawUI() {
         const D2D1_RECT_F line{16.0f, footerY, width - 16.0f, footerY + 1.0f};
         g_rt->FillRectangle(&line, g_mutedBrush);
 
-        drawText(g_rt, g_smallFormat, g_status, D2D1_RECT_F{16.0f, footerY + 8.0f, 420.0f, footerY + 28.0f},
-                 g_mutedBrush);
+        std::wstring footerStatus = g_status;
+    if (g_scanRunning.load()) {
+        const wchar_t* frames[] = {L"", L".", L"..", L"..."};
+        footerStatus += L" ";
+        footerStatus += frames[g_scanFrame % 4];
+    }
+    drawText(g_rt, g_smallFormat, footerStatus, D2D1_RECT_F{16.0f, footerY + 8.0f, 420.0f, footerY + 28.0f},
+             g_mutedBrush);
     }
 
     const float iconSize = 22.0f;
@@ -1329,10 +1340,18 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
                 updateStatus(L"Error al escanear: " + *message);
                 delete message;
             }
+            KillTimer(g_hwnd, kScanTimer);
             g_scanRunning.store(false);
             return 0;
         }
         case WM_TIMER: {
+            if (wParam == kScanTimer) {
+                if (g_scanRunning.load()) {
+                    g_scanFrame = (g_scanFrame + 1) % 4;
+                    InvalidateRect(g_hwnd, nullptr, FALSE);
+                }
+                return 0;
+            }
             if (wParam == kHideTimer) {
                 KillTimer(hwnd, kHideTimer);
                 hideWindow();
