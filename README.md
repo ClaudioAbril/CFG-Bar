@@ -28,6 +28,7 @@ Requiere MinGW-w64 con g++ 15 y las librerías de Direct2D/DirectWrite (incluida
 - Opacidad: abrí **?** y arrastrá la barra **Opacidad** (0 a 40) o usá `Ctrl+Alt+←/→` (4 pasos); `Ctrl+Alt+0` resetea a 35. El valor se guarda en `config/settings.txt`.
 - El botón **?** abre/oculta la ayuda por click; también se abre al pasar el mouse. La ayuda incluye la opacidad y la casilla **Iniciar con Windows**; la fila completa de la casilla es clicable.
 - La ventana se mueve arrastrando el borde superior o los laterales.
+- La última posición se guarda en `config/settings.txt` (`window_x`/`window_y`) y se restaura al abrir. Cambiar la opacidad conserva esas coordenadas.
 - Al iniciar, CFG-Bar escanea en segundo plano todas las unidades fijas con hasta 5 hilos y agrega a la lista los `.exe`, `.com`, `.bat` y `.ps1` que encuentra (grupo `Detectados`). Omite carpetas del sistema y cachés comunes para mantener la vista rápida. La lista se mantiene en memoria; no se modifica `config/apps.txt`.
 - Además agrega por defecto las apps UWP instaladas, usando su AUMID con `shell:AppsFolder` (grupo `Apps de Windows`). Las apps ya definidas en `config/apps.txt` no se duplican.
 

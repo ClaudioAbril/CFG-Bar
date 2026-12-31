@@ -27,7 +27,7 @@
 namespace fs = std::filesystem;
 
 const wchar_t kWindowClass[] = L"CFGBarWindow";
-wchar_t kBuild[] = L"2026-12-31.23";
+wchar_t kBuild[] = L"2026-12-31.24";
 
 namespace {
 
@@ -86,6 +86,9 @@ size_t g_selected = 0;
 int g_hover = -1;
 bool g_autostart = false;
 std::wstring g_status;
+int g_windowX = 0;
+int g_windowY = 0;
+bool g_windowPositionValid = false;
 
 bool g_shouldQuit = false;
 bool g_useAcrylic = false;
@@ -149,9 +152,69 @@ int loadBlurRadius() {
     return 35;
 }
 
-void saveBlurRadius() {
+void updateSetting(const std::wstring& key, const std::wstring& value) {
+    std::vector<std::wstring> lines;
+    bool found = false;
+    std::wifstream in(blurConfigPath());
+    if (in) {
+        std::wstring line;
+        while (std::getline(in, line)) {
+            const auto equals = line.find(L'=');
+            if (equals != std::wstring::npos &&
+                trim(line.substr(0, equals)) == key) {
+                lines.push_back(key + L'=' + value);
+                found = true;
+            } else {
+                lines.push_back(line);
+            }
+        }
+    }
+    if (!found) lines.push_back(key + L'=' + value);
+
     std::wofstream out(blurConfigPath(), std::ios::trunc);
-    if (out) out << L"opacidad=" << g_blurRadius << L"\n";
+    if (!out) return;
+    for (const auto& line : lines) out << line << L'\n';
+}
+
+void saveBlurRadius() {
+    updateSetting(L"opacidad", std::to_wstring(g_blurRadius));
+}
+
+void saveWindowPosition() {
+    if (!g_windowPositionValid) return;
+    updateSetting(L"window_x", std::to_wstring(g_windowX));
+    updateSetting(L"window_y", std::to_wstring(g_windowY));
+}
+
+bool loadWindowPosition(int& x, int& y) {
+    std::wifstream in(blurConfigPath());
+    if (!in) return false;
+    bool foundX = false;
+    bool foundY = false;
+    long rawX = 0;
+    long rawY = 0;
+    std::wstring line;
+    while (std::getline(in, line)) {
+        line = trim(line);
+        if (line.empty() || line[0] == L'#') continue;
+        const auto equals = line.find(L'=');
+        if (equals == std::wstring::npos) continue;
+        const auto key = trim(line.substr(0, equals));
+        wchar_t* end = nullptr;
+        const long value = std::wcstol(line.c_str() + equals + 1, &end, 10);
+        if (end == nullptr || *end != L'\0') continue;
+        if (key == L"window_x") {
+            rawX = value;
+            foundX = true;
+        } else if (key == L"window_y") {
+            rawY = value;
+            foundY = true;
+        }
+    }
+    if (!foundX || !foundY) return false;
+    x = static_cast<int>(rawX);
+    y = static_cast<int>(rawY);
+    return true;
 }
 
 void diagLog(const std::wstring& message) {
@@ -1038,6 +1101,15 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
             EndPaint(hwnd, &paint);
             return 0;
         }
+        case WM_MOVE: {
+            RECT rc{};
+            GetWindowRect(hwnd, &rc);
+            g_windowX = rc.left;
+            g_windowY = rc.top;
+            g_windowPositionValid = true;
+            saveWindowPosition();
+            return 0;
+        }
         case WM_SIZE: {
             if (g_rt != nullptr && wParam != SIZE_MINIMIZED) {
                 g_rt->Resize(D2D1::SizeU(LOWORD(lParam), HIWORD(lParam)));
@@ -1302,6 +1374,7 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int nCmdShow) {
     diagLog(L"start");
     diagLog(std::wstring(L"build ") + kBuild);
     g_blurRadius = loadBlurRadius();
+    if (loadWindowPosition(g_windowX, g_windowY)) g_windowPositionValid = true;
     diagLog(L"opacity=" + std::to_wstring(g_blurRadius));
     SetProcessDPIAware();
 
@@ -1348,8 +1421,12 @@ int WINAPI WinMain(HINSTANCE hInstance, HINSTANCE, LPSTR, int nCmdShow) {
 
     const int width = 680;
     const int height = 580;
-    const int x = monitor.rcWork.left + (monitor.rcWork.right - monitor.rcWork.left - width) / 2;
-    const int y = monitor.rcWork.top + 80;
+    int x = monitor.rcWork.left + (monitor.rcWork.right - monitor.rcWork.left - width) / 2;
+    int y = monitor.rcWork.top + 80;
+    if (g_windowPositionValid) {
+        x = g_windowX;
+        y = g_windowY;
+    }
 
     g_useAcrylic = false;
     DWORD exStyle = WS_EX_TOPMOST;
