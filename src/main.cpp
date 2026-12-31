@@ -23,11 +23,12 @@
 #include "calculator.h"
 #include "launch.h"
 #include "search.h"
+#include "scan_cache.h"
 
 namespace fs = std::filesystem;
 
 const wchar_t kWindowClass[] = L"CFGBarWindow";
-wchar_t kBuild[] = L"2026-12-31.27";
+wchar_t kBuild[] = L"2026-12-31.30";
 
 namespace {
 
@@ -557,6 +558,10 @@ void rebuildApps() {
     refreshResults();
 }
 
+fs::path diskCachePath() {
+    return fs::path(blurConfigPath()).parent_path() / L"disk_scan.sqlite";
+}
+
 void startDiskScan() {
     if (g_scanRunning.load()) {
         updateStatus(L"Ya escaneando ejecutables…");
@@ -613,6 +618,9 @@ void handleScanDone(std::vector<AppEntry>* results) {
             g_diskApps = std::move(*results);
             delete results;
             KillTimer(g_hwnd, kScanTimer);
+            if (!saveDiskCache(diskCachePath(), g_diskApps)) {
+                diagLog(L"scan cache save failed");
+            }
             rebuildApps();
             updateStatus(L"Aplicaciones: " + std::to_wstring(g_apps.size()) +
                          L" (" + std::to_wstring(g_diskApps.size()) + L" ejecutables)");
@@ -629,9 +637,31 @@ void handleScanDone(std::vector<AppEntry>* results) {
     }
 }
 
-void reloadApps() {
+void reloadApps(bool forceScan = false) {
     if (g_scanRunning.load()) {
         updateStatus(L"Ya escaneando ejecutables…");
+        return;
+    }
+
+    if (forceScan) {
+        rebuildApps();
+        updateStatus(L"Cargando ejecutables…");
+        startDiskScan();
+        return;
+    }
+
+    std::vector<AppEntry> cached;
+    std::time_t scanTime = 0;
+    const bool cacheLoaded = loadDiskCache(diskCachePath(), cached, scanTime);
+    diagLog(L"disk cache path=" + diskCachePath().wstring() +
+            L" loaded=" + (cacheLoaded ? L"1" : L"0") +
+            L" scanTime=" + std::to_wstring(scanTime));
+    if (cacheLoaded) {
+        g_diskApps = std::move(cached);
+        rebuildApps();
+        updateStatus(L"Aplicaciones: " + std::to_wstring(g_apps.size()) +
+                     L" (" + std::to_wstring(g_diskApps.size()) +
+                     L" ejecutables, caché)");
         return;
     }
 
@@ -1212,7 +1242,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
                     return 0;
                 case 'R':
                     if (GetKeyState(VK_CONTROL) & 0x8000) {
-                        reloadApps();
+                        reloadApps(true);
                     }
                     return 0;
                 case 'Q':

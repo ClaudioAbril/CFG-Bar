@@ -1,5 +1,14 @@
 # DEVELOPMENT_LOG
 
+[31-12-2026 20:10] Mejora (build .28):
+- [x] Caché de escaneo en SQLite: `config\disk_scan.sqlite` (y `dist\config\disk_scan.sqlite` al compilar). Si la caché tiene menos de 12 h, al iniciar no se reescanea; `Ctrl+R` fuerza el escaneo completo.
+
+[31-12-2026 20:35] Mejora (build .29):
+- [x] Corregida la carga de la caché SQLite: se finaliza el statement antes de leer `apps`, así la caché fresca se usa sin escanear.
+
+[31-12-2026 20:50] Mejora (build .30):
+- [x] Refuerzo de la caché: si la lectura de `apps` termina en error, se descarta la caché y se escanea de nuevo.
+
 [31-12-2026 19:00] Mejora (build .25):
 - [x] Al hacer click en la caja de búsqueda se limpia la consulta previa antes de escribir y se dibuja el cursor al final del texto.
 
