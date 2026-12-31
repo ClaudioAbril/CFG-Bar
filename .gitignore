@@ -1,0 +1,6 @@
+# Ficheros generados / locales
+*.log
+*.exe
+/dist
+/.git
+/.hermes/

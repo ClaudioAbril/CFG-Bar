@@ -16,12 +16,16 @@ Requiere MinGW-w64 con g++ 15 y las librerías de Direct2D/DirectWrite (incluida
 
 ## Uso
 
-- `Alt+Space`: mostrar/ocultar.
+- `Alt+Space`: mostrar/ocultar. Si esa combinación está ocupada, CFG-Bar usa `Ctrl+Alt+Space` o `Ctrl+Alt+Shift+Space` para abrir/focar la ventana.
++- En Windows 11 22621+ la ventana usa el backdrop acrílico de DWM (blur real); en versiones anteriores usa translucidez por capa.
+- Solo una instancia: abrir CFG-Bar otra vez trae a la ventana que ya está abierta en lugar de crear otra.
 - Escribir para buscar; flechas para navegar; Enter para abrir.
+- Si la consulta empieza con `+`, se evalúa como calculadora (`+23+2`, `+23+2*3`, `+(1+2)*3`). Se admiten `+ - * /`, decimales y paréntesis; Enter copia el resultado al portapapeles. Si la expresión es inválida, se muestra un error.
 - `Ctrl+Enter`: abrir como administrador (UAC).
 - `Esc`: ocultar.
-- `Ctrl+R`: recargar aplicaciones.
+- `Ctrl+R`: recargar aplicaciones y volver a escanear ejecutables.
 - `Ctrl+Alt+Q`: salir.
+- Al iniciar, CFG-Bar escanea en segundo plano todas las unidades fijas y agrega a la lista los `.exe`, `.com`, `.bat` y `.ps1` que encuentra (grupo `Detectados`). Omite carpetas del sistema y cachés comunes para mantener la vista rápida. La lista se mantiene en memoria; no se modifica `config/apps.txt`.
 - Casilla del pie: iniciar con Windows oculto.
 
 ## Configuración

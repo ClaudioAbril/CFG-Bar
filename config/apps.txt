@@ -1,0 +1,7 @@
+# name | kind | target | command | args | admin | aliases | group
+Calculadora | script | C:\Windows\System32\calc.exe | | | 0 | calculator,calc | Utilidades
+PowerShell | script | C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe | | | 0 | shell,cli | Utilidades
+# start.bat encontrados en C:
+Basalt Manager | script | C:\Users\Usuario\AppData\Local\Basalt\Manager\start.bat | | | 0 | basalt,manager | Basalt
+Basalt Inicios | script | C:\IA\Configuraciones\Basalt\Inicios\start.bat | | | 0 | basalt,inicios | Basalt
+Basalt Server | script | C:\IA\start.bat | | | 0 | basalt,server | Basalt

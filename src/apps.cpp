@@ -1,0 +1,381 @@
+#include "apps.h"
+
+#include <windows.h>
+
+#include <algorithm>
+#include <cwctype>
+#include <filesystem>
+#include <fstream>
+#include <set>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace fs = std::filesystem;
+
+namespace {
+
+std::wstring trim(const std::wstring& value) {
+    const std::wstring ws = L" \t\r\n";
+    const auto first = value.find_first_not_of(ws);
+    if (first == std::wstring::npos) return L"";
+    const auto last = value.find_last_not_of(ws);
+    return value.substr(first, last - first + 1);
+}
+
+std::wstring expandEnv(const std::wstring& value) {
+    wchar_t buffer[32768];
+    const DWORD length = ExpandEnvironmentStringsW(value.c_str(), buffer, _countof(buffer));
+    if (length == 0) return value;
+    if (length > _countof(buffer)) {
+        std::vector<wchar_t> large(length);
+        if (ExpandEnvironmentStringsW(value.c_str(), large.data(), length) > 0) {
+            return std::wstring(large.data());
+        }
+        return value;
+    }
+    return std::wstring(buffer);
+}
+
+bool isFile(const std::wstring& path) {
+    const DWORD attributes = GetFileAttributesW(path.c_str());
+    return attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY) == 0;
+}
+
+std::wstring stripIconIndex(std::wstring icon) {
+    const auto comma = icon.find_last_of(L',');
+    if (comma != std::wstring::npos) icon = icon.substr(0, comma);
+    return trim(icon);
+}
+
+bool isInstallerName(const std::wstring& name) {
+    static const wchar_t* words[] = {
+        L"installer", L"setup", L"update", L"clicktorun", L"package cache",
+        L"web install", L"launcher"
+    };
+    const auto lower = [&]() {
+        std::wstring value = name;
+        for (auto& c : value) c = static_cast<wchar_t>(towlower(c));
+        return value;
+    }();
+    for (const auto* word : words) {
+        if (lower.find(word) != std::wstring::npos) return true;
+    }
+    return false;
+}
+
+bool readString(HKEY key, const wchar_t* name, std::wstring& value) {
+    DWORD type = 0;
+    DWORD size = 0;
+    if (RegQueryValueExW(key, name, nullptr, &type, nullptr, &size) != ERROR_SUCCESS) return false;
+    if (size == 0) {
+        value.clear();
+        return true;
+    }
+    std::vector<wchar_t> buffer(size / sizeof(wchar_t) + 1, L'\0');
+    if (RegQueryValueExW(key, name, nullptr, &type,
+                        reinterpret_cast<LPBYTE>(buffer.data()), &size) != ERROR_SUCCESS) {
+        return false;
+    }
+    value.assign(buffer.data(), size / sizeof(wchar_t));
+    if (!value.empty() && value.back() == L'\0') value.pop_back();
+    return true;
+}
+
+void addApp(std::vector<AppEntry>& apps, std::set<std::wstring>& seen, AppEntry app) {
+    if (app.name.empty()) return;
+    if (seen.count(app.id)) return;
+    seen.insert(app.id);
+    apps.push_back(std::move(app));
+}
+
+void scanStartMenu(const fs::path& dir, std::vector<AppEntry>& apps, std::set<std::wstring>& seen) {
+    std::error_code error;
+    if (!fs::exists(dir, error)) return;
+    for (fs::recursive_directory_iterator it(dir, fs::directory_options::skip_permission_denied, error), end;
+         it != end; it.increment(error)) {
+        if (error) {
+            error.clear();
+            continue;
+        }
+        if (!it->is_regular_file(error)) continue;
+        if (it->path().extension().wstring() != L".lnk") continue;
+        AppEntry app;
+        app.id = L"lnk:" + it->path().wstring();
+        app.name = it->path().stem().wstring();
+        app.target = it->path().wstring();
+        app.kind = L"shortcut";
+        app.group = L"Inicio";
+        addApp(apps, seen, std::move(app));
+    }
+}
+
+void collectRegistryKey(HKEY root, const wchar_t* subkey,
+                       std::vector<AppEntry>& apps, std::set<std::wstring>& seen) {
+    HKEY key = nullptr;
+    if (RegOpenKeyExW(root, subkey, 0, KEY_READ, &key) != ERROR_SUCCESS) return;
+
+    for (DWORD index = 0;; ++index) {
+        wchar_t name[512];
+        DWORD nameLength = sizeof(name);
+        const LONG result = RegEnumKeyExW(key, index, name, &nameLength, nullptr, nullptr, nullptr, nullptr);
+        if (result != ERROR_SUCCESS) break;
+
+        HKEY subkeyHandle = nullptr;
+        if (RegOpenKeyExW(key, name, 0, KEY_READ, &subkeyHandle) != ERROR_SUCCESS) continue;
+
+        std::wstring display;
+        std::wstring icon;
+        std::wstring install;
+        std::wstring publisher;
+        readString(subkeyHandle, L"DisplayName", display);
+        readString(subkeyHandle, L"DisplayIcon", icon);
+        readString(subkeyHandle, L"InstallLocation", install);
+        readString(subkeyHandle, L"Publisher", publisher);
+
+        if (!display.empty() && !isInstallerName(display)) {
+            std::wstring target;
+            if (!icon.empty()) {
+                icon = stripIconIndex(icon);
+                icon = expandEnv(icon);
+                if (icon.size() >= 4 &&
+                    (icon.ends_with(L".exe") || icon.ends_with(L".lnk")) &&
+                    isFile(icon)) {
+                    target = icon;
+                }
+            }
+            if (target.empty() && !install.empty()) {
+                const DWORD attributes = GetFileAttributesW(install.c_str());
+                if (attributes != INVALID_FILE_ATTRIBUTES &&
+                    (attributes & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+                    target = install;
+                }
+            }
+
+            if (!target.empty()) {
+                AppEntry app;
+                app.id = L"reg:" + display + L":" + target;
+                app.name = display;
+                app.publisher = publisher;
+                app.target = target;
+                app.kind = L"registry";
+                app.group = L"Registro";
+                addApp(apps, seen, std::move(app));
+            }
+        }
+        RegCloseKey(subkeyHandle);
+    }
+    RegCloseKey(key);
+}
+
+std::vector<std::wstring> split(const std::wstring& value, wchar_t separator) {
+    std::vector<std::wstring> parts;
+    std::wstring current;
+    for (const wchar_t c : value) {
+        if (c == separator) {
+            parts.push_back(trim(current));
+            current.clear();
+        } else {
+            current += c;
+        }
+    }
+    parts.push_back(trim(current));
+    return parts;
+}
+
+void loadConfig(std::vector<AppEntry>& apps, std::set<std::wstring>& seen) {
+    wchar_t modulePath[MAX_PATH];
+    const DWORD length = GetModuleFileNameW(nullptr, modulePath, MAX_PATH);
+    if (length == 0) return;
+    fs::path configPath = fs::path(modulePath).parent_path() / L"config" / L"apps.txt";
+    if (!fs::exists(configPath)) return;
+
+    std::wstring line;
+    std::wifstream in(configPath);
+    if (!in) return;
+    int index = 0;
+    while (std::getline(in, line)) {
+        line = trim(line);
+        if (line.empty() || line[0] == L'#') continue;
+        const auto fields = split(line, L'|');
+        if (fields.size() < 3) continue;
+
+        AppEntry app;
+        app.name = fields[0].empty() ? L"App " + std::to_wstring(index + 1) : fields[0];
+        app.kind = fields.size() > 1 && !fields[1].empty() ? fields[1] : L"portable";
+        app.target = fields.size() > 2 ? fields[2] : L"";
+        app.command = fields.size() > 3 ? fields[3] : L"";
+        if (fields.size() > 4 && !fields[4].empty()) {
+            for (const auto& arg : split(fields[4], L';')) {
+                if (!arg.empty()) app.args.push_back(arg);
+            }
+        }
+        app.admin = fields.size() > 5 && fields[5] == L"1";
+        if (fields.size() > 6) {
+            for (const auto& alias : split(fields[6], L',')) {
+                if (!alias.empty()) app.aliases.push_back(alias);
+            }
+        }
+        if (app.kind == L"script" && app.command.empty() && app.target.ends_with(L".ps1")) {
+            auto originalArgs = std::move(app.args);
+            app.command = L"powershell.exe";
+            app.args = {L"-NoProfile", L"-NonInteractive", L"-ExecutionPolicy", L"Bypass", L"-File", app.target};
+            app.args.insert(app.args.end(), originalArgs.begin(), originalArgs.end());
+        }
+        app.id = L"cfg:" + app.name + L":" + (app.target + app.command);
+        app.group = fields.size() > 7 && !fields[7].empty() ? fields[7] : (app.kind == L"script" ? L"Scripts" : L"Personalizadas");
+        addApp(apps, seen, std::move(app));
+        ++index;
+    }
+}
+
+bool hasExecutableExtension(const fs::path& path) {
+    std::wstring extension = path.extension().wstring();
+    for (auto& character : extension) character = static_cast<wchar_t>(towlower(character));
+
+    return extension == L".exe" || extension == L".com" || extension == L".bat" ||
+           extension == L".ps1";
+}
+
+bool looksLikeTextFile(const fs::path& path) {
+    std::ifstream in(path, std::ios::binary);
+    if (!in) return false;
+    char buffer[8192];
+    in.read(buffer, sizeof(buffer));
+    const auto count = static_cast<size_t>(in.gcount());
+    for (size_t i = 0; i < count; ++i) {
+        const unsigned char byte = static_cast<unsigned char>(buffer[i]);
+        if (byte == 0) return false;
+        if (byte == '\n' || byte == '\r' || byte == '\t') continue;
+        if (byte < 0x20 || byte > 0x7E) return false;
+    }
+    return true;
+}
+
+bool isExecutableFile(const fs::path& path, const std::wstring& extension) {
+    if (extension == L".com") {
+        const auto name = path.filename().wstring();
+        if (name.find(L'@') != std::wstring::npos) return false;
+        if (path.generic_wstring().find(L"contributors/emails") != std::wstring::npos) return false;
+        return true;
+    }
+    return true;
+}
+
+bool shouldSkipDirectory(const fs::path& path) {
+    static const wchar_t* skippedNames[] = {
+        L"$Recycle.Bin", L"System Volume Information", L"Config.Msi", L"Recovery",
+        L"$WinREAgent", L"Temp", L"Temporary Internet Files", L"Windows", L"WinSxS",
+        L"node_modules", L".pnpm", L"pnpm-store", L"pnpm-cache", L"uv", L"archive-v0",
+        L"site-packages", L"dist-packages", L"venv", L".venv", L".vscode", L".gradle",
+        L".nuget", L".unsloth", L".zcode", L".cache", L"Cache", L"CacheStorage",
+        L"Code Cache", L"IndexedDB", L"Service Worker", L"ScriptCache", L"GPUCache",
+        L"User Data", L"electron-builder"
+    };
+    const auto name = path.filename().wstring();
+    for (const auto* skipped : skippedNames) {
+        if (name == skipped) return true;
+    }
+
+    static const wchar_t* windowsSystemDirs[] = {
+        L"System32", L"SysWOW64", L"WinSxS", L"servicing", L"SoftwareDistribution"
+    };
+    if (path.parent_path().filename().wstring() == L"Windows") {
+        for (const auto* directory : windowsSystemDirs) {
+            if (name == directory) return true;
+        }
+    }
+
+    return false;
+}
+
+} // namespace
+
+void scanDirectory(const fs::path& directory, std::vector<AppEntry>& apps,
+                   std::set<std::wstring>& seen, bool& stopped) {
+    // Stack manual: recursive_directory_iterator can stop when it hits an inaccessible folder.
+    std::vector<fs::path> pending;
+    pending.push_back(directory);
+
+    while (!pending.empty() && !stopped) {
+        const fs::path current = pending.back();
+        pending.pop_back();
+
+        std::error_code error;
+        fs::directory_iterator it(current, fs::directory_options::skip_permission_denied, error);
+        if (error) continue;
+
+        const fs::directory_iterator end;
+        while (it != end) {
+            const fs::path path = it->path();
+            std::error_code typeError;
+            if (it->is_directory(typeError)) {
+                if (!shouldSkipDirectory(path)) pending.push_back(path);
+            } else if (it->is_regular_file(typeError) && hasExecutableExtension(path)) {
+                std::wstring extension = path.extension().wstring();
+                for (auto& character : extension) character = static_cast<wchar_t>(towlower(character));
+                if (!isExecutableFile(path, extension)) continue;
+
+                                AppEntry app;
+                app.id = L"disk:" + path.wstring();
+                app.name = path.stem().wstring();
+                app.target = path.wstring();
+                app.kind = (extension == L".ps1" || extension == L".bat") ? L"script" : L"portable";
+                app.group = L"Detectados";
+                addApp(apps, seen, std::move(app));
+
+                if (apps.size() >= 20000) {
+                    stopped = true;
+                    return;
+                }
+            }
+
+            it.increment(error);
+            if (error) {
+                error.clear();
+                break;
+            }
+        }
+    }
+}
+
+std::vector<AppEntry> discoverExecutables() {
+    std::vector<AppEntry> apps;
+    std::set<std::wstring> seen;
+    bool stopped = false;
+
+    const DWORD drives = GetLogicalDrives();
+    for (DWORD drive = 0; drive < 26; ++drive) {
+        if ((drives & (1u << drive)) == 0) continue;
+
+        wchar_t rootBuffer[4] = {static_cast<wchar_t>(L'A' + drive), L':', L'\\', L'\0'};
+        const fs::path root(rootBuffer);
+        if (GetDriveTypeW(root.c_str()) != DRIVE_FIXED) continue;
+
+        scanDirectory(root, apps, seen, stopped);
+        if (stopped) break;
+    }
+
+    return apps;
+}
+
+std::vector<AppEntry> discoverApps() {
+    std::vector<AppEntry> apps;
+    std::set<std::wstring> seen;
+
+    const auto appData = std::getenv("APPDATA");
+    const auto programData = std::getenv("ProgramData");
+    if (appData != nullptr) {
+        scanStartMenu(fs::path(appData) / L"Microsoft" / L"Windows" / L"Start Menu" / L"Programs", apps, seen);
+    }
+    if (programData != nullptr) {
+        scanStartMenu(fs::path(programData) / L"Microsoft" / L"Windows" / L"Start Menu" / L"Programs", apps, seen);
+    }
+
+    collectRegistryKey(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall", apps, seen);
+    collectRegistryKey(HKEY_LOCAL_MACHINE, L"SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall", apps, seen);
+    collectRegistryKey(HKEY_CURRENT_USER, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall", apps, seen);
+
+    loadConfig(apps, seen);
+    return apps;
+}
