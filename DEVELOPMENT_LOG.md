@@ -3,6 +3,9 @@
 [31-12-2026 19:00] Mejora (build .25):
 - [x] Al hacer click en la caja de búsqueda se limpia la consulta previa antes de escribir y se dibuja el cursor al final del texto.
 
+[31-12-2026 19:10] Mejora (build .26):
+- [x] Los archivos detectados por escaneo se muestran como `nombre (ruta completa)` para distinguir copias con el mismo nombre (por ejemplo, varios `start.bat`). Los `.bat` ya se escaneaban.
+
 [31-12-2026 18:40] Version 1.7 (build .24):
 - [x] Pendiente: guardar/restaurar la posición de la ventana. Se agregaron `window_x`/`window_y` en `settings.txt`, se guardan en `WM_MOVE` y se usan al crear la ventana; el cambio de opacidad ya no borra esas claves.
 - [x] Build .24 generado.

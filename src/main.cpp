@@ -27,7 +27,7 @@
 namespace fs = std::filesystem;
 
 const wchar_t kWindowClass[] = L"CFGBarWindow";
-wchar_t kBuild[] = L"2026-12-31.25";
+wchar_t kBuild[] = L"2026-12-31.26";
 
 namespace {
 
@@ -672,6 +672,11 @@ void ensureBrushes() {
     make(&g_helpBrush, D2D1::ColorF(0.045f, 0.06f, 0.10f, 0.94f));
 }
 
+std::wstring scannedTitle(const AppEntry& app) {
+    if (app.path.empty()) return app.name;
+    return app.name + L" (" + app.path + L")";
+}
+
 void drawText(ID2D1HwndRenderTarget* rt, IDWriteTextFormat* format,
               const std::wstring& text, const D2D1_RECT_F& rect,
               ID2D1SolidColorBrush* color) {
@@ -876,7 +881,7 @@ void drawUI() {
         drawText(g_rt, g_textFormat, initial, initialRect, g_accentBrush);
 
         const D2D1_RECT_F titleRect{rowRect.left + 48.0f, rowRect.top + 2.0f, rowRect.right - 92.0f, rowRect.top + 20.0f};
-        drawText(g_rt, g_textFormat, app->name, titleRect, g_textBrush);
+        drawText(g_rt, g_textFormat, scannedTitle(*app), titleRect, g_textBrush);
 
         std::wstring meta = app->group;
         if (!app->publisher.empty()) meta += L" · " + app->publisher;

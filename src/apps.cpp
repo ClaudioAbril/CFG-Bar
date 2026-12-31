@@ -322,6 +322,7 @@ void scanDirectory(const fs::path& directory, std::vector<AppEntry>& apps,
                 app.id = L"disk:" + path.wstring();
                 app.name = path.stem().wstring();
                 app.target = path.wstring();
+                app.path = path.wstring();
                 app.kind = (extension == L".ps1" || extension == L".bat") ? L"script" : L"portable";
                 app.group = L"Detectados";
                 addApp(apps, seen, std::move(app));

@@ -8,6 +8,7 @@ struct AppEntry {
     std::wstring name;
     std::wstring publisher;
     std::wstring target;
+    std::wstring path;
     std::wstring command;
     std::vector<std::wstring> args;
     std::vector<std::wstring> aliases;
