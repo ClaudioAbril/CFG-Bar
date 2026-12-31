@@ -1,5 +1,12 @@
 # DEVELOPMENT_LOG
 
+[31-12-2026 18:25] Version 1.6 (build .23):
+- [x] Opacidad por defecto 35; `config/settings.txt` y `dist/config/settings.txt` actualizados.
+- [x] Control de opacidad y casilla de iniciar con Windows movidos a la ventana de ayuda; `?` se abre por click y también por hover.
+- [x] Eliminada la línea horizontal separadora de la ayuda. La fila completa de “Iniciar con Windows” es clicable y el toggle lee el estado real del registro antes de escribir.
+- [x] Apps UWP instaladas agregadas por defecto vía `Get-StartApps`/AUMID con `shell:AppsFolder`; sin duplicar las de `config/apps.txt`.
+- [x] Build .23 generado y `dist/CFG-Bar.exe` actualizado.
+
 [31-12-2026 01:25] Pendientes para mañana (CFG-Bar, rama main, commit 3476ae5, build .15 en dist):
 - [x] No hay transparencia de acrílico: el build .15 aplica el backdrop DWM (`backdrop acrylic ... set=0`), pero la ventana no se ve transparente. Revisar composición/DWM y validar visualmente.
 - [x] Al realizar un cálculo matemático y pulsar ENTER no se guarda el resultado en el portapapeles. Reproducir: calcular, Enter, verificar clipboard.
@@ -15,9 +22,9 @@
 - [x] Ventana movable por el borde superior/laterales.
 - [x] Botón ? con ayuda al hover.
 - [x] Verificado: slider nuevo cambia y guarda (36), ayuda aparece al hover, arrastre mueve la ventana, 0/20/40 con patrón.
-
 - [x] Reemplazar Opacity por Opacidad y moverlo al margen del inicio de la barra de control. Lo mismo que el nivel de opacidad (valor) que debería estar indentado a derecha, al final de la barra.
 - [x] La indexación de ejecutables podría realizarse en múltiples hilos, para que demore menos (digamos unos 5 hilos, si es que ahora no esta haciendose de esa forma)
 - [x] La ventana puede ser movible, o es muy complicado?
 - [x] Podría incluirse un ícono en el rincón derecho inferior con un signo de pregunta al cual su uno se posa sobre él con el mouse se muestre una pequeña ventana de ayuda con los parámetros y combinaciones de teclas, a hodo de ayuda? El estilo, debería ser del mismo tipo de la ventana principal, con el mismo nivel de opacidad.
+- [] Debe guardar la última posición de la ventana. Las coordenadas deben guardarse en el archivo settings.txt.
 

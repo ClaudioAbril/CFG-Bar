@@ -1,1 +1,1 @@
-opacidad=20
+opacidad=35

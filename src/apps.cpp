@@ -1,5 +1,6 @@
 #include "apps.h"
 
+#include <cstdio>
 #include <windows.h>
 
 #include <algorithm>
@@ -382,6 +383,76 @@ std::vector<AppEntry> discoverExecutables() {
     return apps;
 }
 
+std::wstring utf8ToWide(const std::string& text) {
+    if (text.empty()) return {};
+    const int length = MultiByteToWideChar(CP_UTF8, 0, text.data(),
+                                          static_cast<int>(text.size()), nullptr, 0);
+    if (length <= 0) return {};
+    std::wstring result(static_cast<size_t>(length), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()),
+                       result.data(), length);
+    return result;
+}
+
+void loadUwpApps(std::vector<AppEntry>& apps, std::set<std::wstring>& seen) {
+    std::set<std::wstring> existingNames;
+    for (const auto& app : apps) {
+        std::wstring name = app.name;
+        for (auto& character : name) character = static_cast<wchar_t>(towlower(character));
+        existingNames.insert(name);
+    }
+
+    const std::string command =
+        "powershell.exe -NoProfile -NonInteractive -Command \""
+        "$ErrorActionPreference='SilentlyContinue'; "
+        "[Console]::OutputEncoding=[Text.Encoding]::UTF8; "
+        "Get-StartApps | Where-Object { $_.AppID -like '*!App' } | "
+        "ForEach-Object { $_.Name + [char]9 + $_.AppID }\"";
+
+    FILE* pipe = _popen(command.c_str(), "r");
+    if (pipe == nullptr) return;
+
+    auto processLine = [&](std::string line) {
+        while (!line.empty() && (line.back() == '\r' || line.back() == '\n')) line.pop_back();
+        const auto tab = line.find('\t');
+        if (tab == std::string::npos) return;
+        const std::string nameText = line.substr(0, tab);
+        const std::string idText = line.substr(tab + 1);
+        if (nameText.empty() || idText.empty()) return;
+
+        const std::wstring displayName = trim(utf8ToWide(nameText));
+        std::wstring appId = trim(utf8ToWide(idText));
+        if (displayName.empty() || appId.empty()) return;
+        std::wstring key = displayName;
+        for (auto& character : key) character = static_cast<wchar_t>(towlower(character));
+        if (existingNames.count(key) != 0) return;
+
+        AppEntry app;
+        app.id = L"uwp:" + appId;
+        app.name = displayName;
+        app.target = L"explorer.exe";
+        app.command = L"explorer.exe";
+        app.args = {L"shell:AppsFolder\\" + appId};
+        app.kind = L"store";
+        app.group = L"Apps de Windows";
+        app.publisher = L"Microsoft Store";
+        addApp(apps, seen, std::move(app));
+    };
+
+    std::string line;
+    char buffer[4096];
+    while (fgets(buffer, sizeof(buffer), pipe) != nullptr) {
+        line += buffer;
+        const auto newline = line.find('\n');
+        if (newline != std::string::npos) {
+            processLine(line.substr(0, newline));
+            line.clear();
+        }
+    }
+    if (!line.empty()) processLine(line);
+    _pclose(pipe);
+}
+
 std::vector<AppEntry> discoverApps() {
     std::vector<AppEntry> apps;
     std::set<std::wstring> seen;
@@ -400,5 +471,6 @@ std::vector<AppEntry> discoverApps() {
     collectRegistryKey(HKEY_CURRENT_USER, L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall", apps, seen);
 
     loadConfig(apps, seen);
+    loadUwpApps(apps, seen);
     return apps;
 }

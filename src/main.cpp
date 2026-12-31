@@ -27,7 +27,7 @@
 namespace fs = std::filesystem;
 
 const wchar_t kWindowClass[] = L"CFGBarWindow";
-wchar_t kBuild[] = L"2026-12-31.21";
+wchar_t kBuild[] = L"2026-12-31.23";
 
 namespace {
 
@@ -76,7 +76,8 @@ ID2D1SolidColorBrush* g_badgeBrush = nullptr;
 ID2D1SolidColorBrush* g_borderBrush = nullptr;
 ID2D1SolidColorBrush* g_d2dBgBrush = nullptr;
 ID2D1SolidColorBrush* g_helpBrush = nullptr;
-bool g_helpHover = false;
+bool g_helpOpen = false;
+bool gHelpOpacityDragging = false;
 
 std::vector<AppEntry> g_apps;
 std::vector<const AppEntry*> g_results;
@@ -130,7 +131,7 @@ fs::path blurConfigPath() {
 
 int loadBlurRadius() {
     std::wifstream in(blurConfigPath());
-    if (!in) return 20;
+    if (!in) return 35;
     std::wstring line;
     while (std::getline(in, line)) {
         line = trim(line);
@@ -145,7 +146,7 @@ int loadBlurRadius() {
             return static_cast<int>(value);
         }
     }
-    return 20;
+    return 35;
 }
 
 void saveBlurRadius() {
@@ -457,7 +458,12 @@ void launchSelected(bool admin) {
 }
 
 void toggleAutostart() {
-    g_autostart = writeAutostart(!g_autostart);
+    const bool current = readAutostart();
+    if (writeAutostart(!current)) {
+        g_autostart = !current;
+    } else {
+        g_autostart = current;
+    }
     updateStatus(g_autostart ? L"Autoinicio activado."
                             : L"Autoinicio desactivado.");
     InvalidateRect(g_hwnd, nullptr, FALSE);
@@ -623,9 +629,39 @@ bool pointInOpacityControl(int x, int y, int width) {
     return x >= 16 && x <= 304 && y >= 8 && y <= 62;
 }
 
-int opacityFromX(int x, int width) {
-    const float trackX = 20.0f;
-    const float trackEnd = 300.0f;
+D2D1_RECT_F helpPanelRect(float width, float height) {
+    D2D1_RECT_F rect{width - 380.0f, height - 310.0f, width - 20.0f, height - 20.0f};
+    if (rect.left < 8.0f) rect.left = 8.0f;
+    if (rect.top < 8.0f) rect.top = 8.0f;
+    if (rect.right > width - 8.0f) rect.right = width - 8.0f;
+    if (rect.bottom > height - 8.0f) rect.bottom = height - 8.0f;
+    return rect;
+}
+
+bool pointInHelpClose(int x, int y, const D2D1_RECT_F& panel) {
+    const float left = panel.right - 36.0f;
+    const float top = panel.top + 8.0f;
+    return x >= left && x <= left + 24.0f && y >= top && y <= top + 24.0f;
+}
+
+bool pointInHelpOpacitySlider(int x, int y, const D2D1_RECT_F& panel) {
+    const float left = panel.left + 20.0f;
+    const float top = panel.top + 170.0f;
+    const float width = 240.0f;
+    const float height = 6.0f;
+    return x >= left - 4.0f && x <= left + width + 4.0f &&
+           y >= top - 4.0f && y <= top + height + 4.0f;
+}
+
+bool pointInHelpAutostart(int x, int y, const D2D1_RECT_F& panel) {
+    const float left = panel.left + 12.0f;
+    const float top = panel.top + 200.0f;
+    const float right = panel.right - 12.0f;
+    const float bottom = panel.top + 226.0f;
+    return x >= left && x <= right && y >= top && y <= bottom;
+}
+
+int opacityFromXRange(int x, float trackX, float trackEnd) {
     if (trackEnd <= trackX) return g_blurRadius;
     const float ratio = std::clamp((static_cast<float>(x) - trackX) / (trackEnd - trackX), 0.0f, 1.0f);
     return static_cast<int>(ratio * kMaxBlur + 0.5f);
@@ -698,9 +734,8 @@ void drawUI() {
 
     const std::wstring placeholder = L"Buscar aplicaciones…";
     const std::wstring& text = g_query.empty() ? placeholder : g_query;
-    const D2D1_RECT_F textRect{320.0f, 16.0f, width - 120.0f, 54.0f};
+    const D2D1_RECT_F textRect{70.0f, 16.0f, width - 20.0f, 54.0f};
     drawText(g_rt, g_searchFormat, text, textRect, g_query.empty() ? g_mutedBrush : g_textBrush);
-    drawOpacityControl(static_cast<int>(width));
 
     if (g_calculator) {
         const D2D1_RECT_F rowRect{10.0f, kResultsTop, width - 10.0f, kResultsTop + kRowHeight - 7.0f};
@@ -783,59 +818,89 @@ void drawUI() {
         const D2D1_RECT_F line{16.0f, footerY, width - 16.0f, footerY + 1.0f};
         g_rt->FillRectangle(&line, g_mutedBrush);
 
-        drawText(g_rt, g_smallFormat, g_status, D2D1_RECT_F{16.0f, footerY + 8.0f, 340.0f, footerY + 28.0f},
+        drawText(g_rt, g_smallFormat, g_status, D2D1_RECT_F{16.0f, footerY + 8.0f, 420.0f, footerY + 28.0f},
                  g_mutedBrush);
-
-        const float boxX = width - 245.0f;
-        const float boxY = footerY + 8.0f;
-        const float boxSize = 14.0f;
-        if (g_autostart) {
-            g_rt->FillRectangle(D2D1::RectF(boxX, boxY, boxX + boxSize, boxY + boxSize), g_accentBrush);
-            g_rt->FillRectangle(D2D1::RectF(boxX + 3.0f, boxY + 4.0f, boxX + 5.0f, boxY + 10.0f), g_panelBrush);
-            g_rt->FillRectangle(D2D1::RectF(boxX + 5.0f, boxY + 4.0f, boxX + 11.0f, boxY + 5.0f), g_panelBrush);
-        } else {
-            g_rt->DrawRectangle(D2D1::RectF(boxX, boxY, boxX + boxSize, boxY + boxSize), g_mutedBrush);
-        }
-        drawText(g_rt, g_smallFormat, L"Iniciar con Windows",
-                 D2D1_RECT_F{boxX + 20.0f, boxY - 3.0f, width - 90.0f, boxY + 22.0f}, g_mutedBrush);
     }
 
     const float iconSize = 22.0f;
     const float iconX = width - 44.0f;
     const float iconY = height - 30.0f;
 
-    if (g_helpHover && height >= 180.0f) {
-        float panelX = width - 330.0f;
-        float panelY = height - 220.0f;
-        float panelW = 300.0f;
-        float panelH = 190.0f;
-        if (panelY < 8.0f) panelY = 8.0f;
-        if (panelY + panelH > height - 8.0f) panelH = height - 8.0f - panelY;
-        fillRounded(g_rt, panelX, panelY, panelW, panelH, 12.0f, g_helpBrush);
-        g_rt->DrawRectangle(D2D1::RectF(panelX, panelY, panelX + panelW, panelY + panelH),
+    if (g_helpOpen) {
+        const D2D1_RECT_F panel = helpPanelRect(width, height);
+        fillRounded(g_rt, panel.left, panel.top, panel.right - panel.left,
+                    panel.bottom - panel.top, 12.0f, g_helpBrush);
+        g_rt->DrawRectangle(D2D1::RectF(panel.left, panel.top, panel.right, panel.bottom),
                             g_borderBrush);
+
         drawText(g_rt, g_textFormat, L"Ayuda",
-                 D2D1_RECT_F{panelX + 12.0f, panelY + 8.0f, panelX + 120.0f, panelY + 30.0f},
+                 D2D1_RECT_F{panel.left + 14.0f, panel.top + 8.0f, panel.left + 120.0f, panel.top + 30.0f},
                  g_textBrush);
-        const float lineY = panelY + 34.0f;
-        const float lineH = 18.0f;
-        drawText(g_rt, g_smallFormat, L"Opacidad: 0 a 40",
-                 D2D1_RECT_F{panelX + 12.0f, lineY, panelX + panelW - 12.0f, lineY + lineH},
-                 g_mutedBrush);
+
+        const D2D1_RECT_F closeRect{panel.right - 36.0f, panel.top + 8.0f, panel.right - 12.0f, panel.top + 32.0f};
+        g_rt->DrawRectangle(D2D1::RectF(closeRect.left, closeRect.top, closeRect.right, closeRect.bottom),
+                            g_borderBrush);
+        drawText(g_rt, g_smallFormat, L"X", closeRect, g_mutedBrush);
+
+        const float lineY = panel.top + 38.0f;
+        const float lineH = 17.0f;
+        const float textLeft = panel.left + 16.0f;
+        const float textRight = panel.right - 16.0f;
+        drawText(g_rt, g_smallFormat, L"Opacidad: arrastrá la barra",
+                 D2D1_RECT_F{textLeft, lineY, textRight, lineY + lineH}, g_mutedBrush);
         drawText(g_rt, g_smallFormat, L"Ctrl+Alt+←/→: ajustar",
-                 D2D1_RECT_F{panelX + 12.0f, lineY + lineH, panelX + panelW - 12.0f, lineY + 2 * lineH},
-                 g_mutedBrush);
+                 D2D1_RECT_F{textLeft, lineY + lineH, textRight, lineY + 2 * lineH}, g_mutedBrush);
         drawText(g_rt, g_smallFormat, L"Ctrl+Alt+0: reset 20",
-                 D2D1_RECT_F{panelX + 12.0f, lineY + 2 * lineH, panelX + panelW - 12.0f, lineY + 3 * lineH},
-                 g_mutedBrush);
+                 D2D1_RECT_F{textLeft, lineY + 2 * lineH, textRight, lineY + 3 * lineH}, g_mutedBrush);
         drawText(g_rt, g_smallFormat, L"Ctrl+Enter: abrir como administrador",
-                 D2D1_RECT_F{panelX + 12.0f, lineY + 3 * lineH, panelX + panelW - 12.0f, lineY + 4 * lineH},
-                 g_mutedBrush);
+                 D2D1_RECT_F{textLeft, lineY + 3 * lineH, textRight, lineY + 4 * lineH}, g_mutedBrush);
         drawText(g_rt, g_smallFormat, L"Ctrl+Alt+Q: salir",
-                 D2D1_RECT_F{panelX + 12.0f, lineY + 4 * lineH, panelX + panelW - 12.0f, lineY + 5 * lineH},
+                 D2D1_RECT_F{textLeft, lineY + 4 * lineH, textRight, lineY + 5 * lineH}, g_mutedBrush);
+        drawText(g_rt, g_smallFormat, L"Arrastrar bordes: mover",
+                 D2D1_RECT_F{textLeft, lineY + 5 * lineH, textRight, lineY + 6 * lineH}, g_mutedBrush);
+
+        const float opacityLabelY = panel.top + 150.0f;
+        drawText(g_rt, g_textFormat, L"Opacidad",
+                 D2D1_RECT_F{textLeft, opacityLabelY, textLeft + 160.0f, opacityLabelY + 22.0f},
+                 g_textBrush);
+        drawText(g_rt, g_smallFormat, std::to_wstring(g_blurRadius),
+                 D2D1_RECT_F{panel.right - 100.0f, opacityLabelY, panel.right - 16.0f,
+                             opacityLabelY + 22.0f},
+                 g_accentBrush);
+
+        const float trackX = panel.left + 20.0f;
+        const float trackY = panel.top + 170.0f;
+        const float trackWidth = 240.0f;
+        const float trackHeight = 6.0f;
+        g_rt->FillRectangle(D2D1::RectF(trackX, trackY, trackX + trackWidth,
+                                       trackY + trackHeight),
+                            g_searchBrush);
+        const float fillWidth = static_cast<float>(g_blurRadius) / kMaxBlur * trackWidth;
+        if (fillWidth > 0.0f) {
+            g_rt->FillRectangle(D2D1::RectF(trackX, trackY, trackX + fillWidth, trackY + trackHeight),
+                                g_accentBrush);
+        }
+        g_rt->FillEllipse(D2D1_ELLIPSE{static_cast<float>(trackX + fillWidth + 1.0f),
+                                              static_cast<float>(trackY + 3.0f),
+                                              5.0f, 5.0f},
+                          g_accentBrush);
+
+        const float boxX = panel.left + 20.0f;
+        const float boxY = panel.top + 205.0f;
+        const float boxSize = 18.0f;
+        if (g_autostart) {
+            g_rt->FillRectangle(D2D1::RectF(boxX, boxY, boxX + boxSize, boxY + boxSize), g_accentBrush);
+            g_rt->FillRectangle(D2D1::RectF(boxX + 3.0f, boxY + 8.0f, boxX + 7.0f, boxY + 12.0f), g_textBrush);
+            g_rt->FillRectangle(D2D1::RectF(boxX + 7.0f, boxY + 5.0f, boxX + 12.0f, boxY + 9.0f), g_textBrush);
+        } else {
+            g_rt->DrawRectangle(D2D1::RectF(boxX, boxY, boxX + boxSize, boxY + boxSize), g_mutedBrush);
+        }
+        drawText(g_rt, g_smallFormat, L"Iniciar con Windows",
+                 D2D1_RECT_F{boxX + 28.0f, boxY - 2.0f, panel.right - 20.0f, boxY + 22.0f},
                  g_mutedBrush);
-        drawText(g_rt, g_smallFormat, L"Arrastrar el borde superior: mover",
-                 D2D1_RECT_F{panelX + 12.0f, lineY + 5 * lineH, panelX + panelW - 12.0f, lineY + 6 * lineH},
+
+        drawText(g_rt, g_smallFormat, L"Clic fuera para cerrar",
+                 D2D1_RECT_F{textLeft, panel.top + 250.0f, textRight, panel.top + 272.0f},
                  g_mutedBrush);
     }
 
@@ -1032,6 +1097,11 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
                     launchSelected((GetKeyState(VK_CONTROL) & 0x8000) != 0);
                     return 0;
                 case VK_ESCAPE:
+                    if (g_helpOpen) {
+                        g_helpOpen = false;
+                        InvalidateRect(g_hwnd, nullptr, FALSE);
+                        return 0;
+                    }
                     hideWindow();
                     return 0;
                 case 'R':
@@ -1065,18 +1135,18 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
             POINT point{LOWORD(lParam), HIWORD(lParam)};
             RECT client;
             GetClientRect(hwnd, &client);
-            if (gOpacityDragging) {
-                const int x = std::clamp(static_cast<int>(point.x), 20, 300);
-                setBlurRadius(opacityFromX(x, client.right));
+            if (gHelpOpacityDragging) {
+                const D2D1_RECT_F panel = helpPanelRect(client.right, client.bottom);
+                setBlurRadius(opacityFromXRange(point.x, panel.left + 20.0f, panel.left + 260.0f));
                 return 0;
             }
             const float iconX = client.right - 44.0f;
             const float iconY = client.bottom - 30.0f;
             const float iconSize = 22.0f;
-            const bool helpHover = point.x >= iconX - 4.0f && point.x <= iconX + iconSize + 4.0f &&
-                                   point.y >= iconY - 4.0f && point.y <= iconY + iconSize + 4.0f;
-            if (helpHover != g_helpHover) {
-                g_helpHover = helpHover;
+            const bool overHelpIcon = point.x >= iconX - 4.0f && point.x <= iconX + iconSize + 4.0f &&
+                                      point.y >= iconY - 4.0f && point.y <= iconY + iconSize + 4.0f;
+            if (overHelpIcon && !g_helpOpen) {
+                g_helpOpen = true;
                 InvalidateRect(hwnd, nullptr, FALSE);
             }
             const int maxRows = std::max(1, (static_cast<int>(client.bottom) - kResultsTop - kFooterHeight) / kRowHeight);
@@ -1096,23 +1166,35 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
             POINT point{LOWORD(lParam), HIWORD(lParam)};
             RECT client;
             GetClientRect(hwnd, &client);
+
+            if (g_helpOpen) {
+                const D2D1_RECT_F panel = helpPanelRect(client.right, client.bottom);
+                if (pointInHelpClose(point.x, point.y, panel)) {
+                    g_helpOpen = false;
+                    InvalidateRect(hwnd, nullptr, FALSE);
+                    return 0;
+                }
+                if (pointInHelpOpacitySlider(point.x, point.y, panel)) {
+                    gHelpOpacityDragging = true;
+                    setBlurRadius(opacityFromXRange(point.x, panel.left + 20.0f, panel.left + 260.0f));
+                    return 0;
+                }
+                if (pointInHelpAutostart(point.x, point.y, panel)) {
+                    toggleAutostart();
+                    return 0;
+                }
+                g_helpOpen = false;
+                InvalidateRect(hwnd, nullptr, FALSE);
+                return 0;
+            }
+
             const float iconX = client.right - 44.0f;
             const float iconY = client.bottom - 30.0f;
             const float iconSize = 22.0f;
             if (point.x >= iconX - 4.0f && point.x <= iconX + iconSize + 4.0f &&
                 point.y >= iconY - 4.0f && point.y <= iconY + iconSize + 4.0f) {
-                g_helpHover = !g_helpHover;
+                g_helpOpen = true;
                 InvalidateRect(hwnd, nullptr, FALSE);
-                return 0;
-            }
-            if (pointInOpacityControl(point.x, point.y, client.right)) {
-                gOpacityDragging = true;
-                setBlurRadius(opacityFromX(point.x, client.right));
-                return 0;
-            }
-            if (point.y >= client.bottom - kFooterHeight &&
-                point.x > client.right - 260 && point.x < client.right - 170) {
-                toggleAutostart();
                 return 0;
             }
             const int maxRows = std::max(1, (static_cast<int>(client.bottom) - kResultsTop - kFooterHeight) / kRowHeight);
@@ -1126,7 +1208,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
             return 0;
         }
         case WM_LBUTTONUP:
-            if (gOpacityDragging) gOpacityDragging = false;
+            if (gHelpOpacityDragging) gHelpOpacityDragging = false;
             ReleaseCapture();
             return 0;
         case kScanDoneMessage: {
