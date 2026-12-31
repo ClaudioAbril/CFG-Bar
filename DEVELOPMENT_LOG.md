@@ -1,5 +1,8 @@
 # DEVELOPMENT_LOG
 
+[31-12-2026 19:00] Mejora (build .25):
+- [x] Al hacer click en la caja de búsqueda se limpia la consulta previa antes de escribir y se dibuja el cursor al final del texto.
+
 [31-12-2026 18:40] Version 1.7 (build .24):
 - [x] Pendiente: guardar/restaurar la posición de la ventana. Se agregaron `window_x`/`window_y` en `settings.txt`, se guardan en `WM_MOVE` y se usan al crear la ventana; el cambio de opacidad ya no borra esas claves.
 - [x] Build .24 generado.
@@ -31,4 +34,4 @@
 - [x] La ventana puede ser movible, o es muy complicado?
 - [x] Podría incluirse un ícono en el rincón derecho inferior con un signo de pregunta al cual su uno se posa sobre él con el mouse se muestre una pequeña ventana de ayuda con los parámetros y combinaciones de teclas, a hodo de ayuda? El estilo, debería ser del mismo tipo de la ventana principal, con el mismo nivel de opacidad.
 - [x] Debe guardar la última posición de la ventana. Las coordenadas deben guardarse en el archivo settings.txt.
-
+- [x] Al hacer click en el cuadro de búsqueda, antes de comenzar a escribir una nueva búsqueda, debería limpiarse lo escrito anteriormente. Por ejemplo: Antes había buscado "note" al hacer click y comenzar a escribir visual ahora queda así "notevisual", así que debería borrarse "note" antes de comenzar a escribir "visual" y mostrarse un cursor indicando donde se escribe. Implementado en build .25.

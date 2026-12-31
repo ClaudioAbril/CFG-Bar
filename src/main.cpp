@@ -27,7 +27,7 @@
 namespace fs = std::filesystem;
 
 const wchar_t kWindowClass[] = L"CFGBarWindow";
-wchar_t kBuild[] = L"2026-12-31.24";
+wchar_t kBuild[] = L"2026-12-31.25";
 
 namespace {
 
@@ -86,6 +86,7 @@ size_t g_selected = 0;
 int g_hover = -1;
 bool g_autostart = false;
 std::wstring g_status;
+bool g_searchFocus = false;
 int g_windowX = 0;
 int g_windowY = 0;
 bool g_windowPositionValid = false;
@@ -800,6 +801,23 @@ void drawUI() {
     const D2D1_RECT_F textRect{70.0f, 16.0f, width - 20.0f, 54.0f};
     drawText(g_rt, g_searchFormat, text, textRect, g_query.empty() ? g_mutedBrush : g_textBrush);
 
+    if (g_searchFocus) {
+        const std::wstring& caretText = g_query.empty() ? placeholder : g_query;
+        IDWriteTextLayout* layout = nullptr;
+        if (caretText.size() > 0 &&
+            g_dwrite->CreateTextLayout(caretText.data(), static_cast<UINT32>(caretText.size()),
+                                      g_searchFormat, 10000.0f, 10000.0f,
+                                      &layout) == S_OK && layout != nullptr) {
+            DWRITE_TEXT_METRICS metrics{};
+            layout->GetMetrics(&metrics);
+            float caretX = 70.0f + metrics.width;
+            if (caretX > width - 24.0f) caretX = width - 24.0f;
+            g_rt->FillRectangle(D2D1::RectF(caretX, 20.0f, caretX + 2.0f, 50.0f),
+                                g_accentBrush);
+            layout->Release();
+        }
+    }
+
     if (g_calculator) {
         const D2D1_RECT_F rowRect{10.0f, kResultsTop, width - 10.0f, kResultsTop + kRowHeight - 7.0f};
         fillRounded(g_rt, rowRect.left, rowRect.top, rowRect.right - rowRect.left,
@@ -1260,11 +1278,22 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
                 return 0;
             }
 
+            if (point.y >= 8 && point.y < kResultsTop) {
+                if (!g_query.empty()) {
+                    g_query.clear();
+                    refreshResults();
+                }
+                g_searchFocus = true;
+                SetFocus(hwnd);
+                return 0;
+            }
+
             const float iconX = client.right - 44.0f;
             const float iconY = client.bottom - 30.0f;
             const float iconSize = 22.0f;
             if (point.x >= iconX - 4.0f && point.x <= iconX + iconSize + 4.0f &&
                 point.y >= iconY - 4.0f && point.y <= iconY + iconSize + 4.0f) {
+                g_searchFocus = false;
                 g_helpOpen = true;
                 InvalidateRect(hwnd, nullptr, FALSE);
                 return 0;
@@ -1273,6 +1302,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
             if (point.y >= kResultsTop && point.y < kResultsTop + maxRows * kRowHeight) {
                 const int index = (point.y - kResultsTop) / kRowHeight;
                 if (index >= 0 && index < static_cast<int>(g_results.size())) {
+                    g_searchFocus = false;
                     g_selected = static_cast<size_t>(index);
                     launchSelected(false);
                 }

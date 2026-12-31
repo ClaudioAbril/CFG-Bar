@@ -1,1 +1,3 @@
-opacidad=35
+opacidad=37
+window_x=513
+window_y=215

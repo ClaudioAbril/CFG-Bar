@@ -1,9 +1,3 @@
 # name | kind | target | command | args | admin | aliases | group
-Calculadora | script | C:\Windows\System32\calc.exe | | | 0 | calculator,calc | Utilidades
-PowerShell | script | C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe | | | 0 | shell,cli | Utilidades
-# start.bat encontrados en C:
-Basalt Manager | script | C:\Users\Usuario\AppData\Local\Basalt\Manager\start.bat | | | 0 | basalt,manager | Basalt
-Basalt Inicios | script | C:\IA\Configuraciones\Basalt\Inicios\start.bat | | | 0 | basalt,inicios | Basalt
-Basalt Server | script | C:\IA\start.bat | | | 0 | basalt,server | Basalt
-# App de Store (UWP): se lanza por shell:AppsFolder.
-WhatsApp | store | explorer.exe | | shell:AppsFolder\5319275A.WhatsAppDesktop_cv1g1gvanyjgm | 0 | whatsapp,wa,whatsapp web | Mensajería
+IA PowerShell | portable | | powershell.exe | -NoExit;-Command;Set-Location -Path 'C:\IA' | 0 | ia,powershell,pwsh | Utilidades
+Desarrollo PowerShell | portable | | powershell.exe | -NoExit;-Command;Set-Location -Path 'C:\Desarrollo' | 0 | desarrollo,powershell,pwsh | Utilidades
