@@ -28,7 +28,7 @@
 namespace fs = std::filesystem;
 
 const wchar_t kWindowClass[] = L"CFGBarWindow";
-wchar_t kBuild[] = L"2026-12-31.31";
+wchar_t kBuild[] = L"2026-12-31.32";
 
 namespace {
 
@@ -628,7 +628,8 @@ void handleScanDone(std::vector<AppEntry>* results) {
                     L" disk=" + std::to_wstring(g_diskApps.size()));
             const std::wstring message = L"Indexación completada.\n\n"
                                          L"Archivos indexados: " +
-                                         std::to_wstring(g_diskApps.size()) +
+                                         std::to_wstring(g_indexedCount.load()) +
+                                         L"\nEjecutables: " + std::to_wstring(g_diskApps.size()) +
                                          L"\nAplicaciones: " + std::to_wstring(g_apps.size());
             MessageBoxW(g_hwnd, message.c_str(), L"Indexación completada",
                         MB_OK | MB_ICONINFORMATION);

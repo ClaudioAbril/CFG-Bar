@@ -315,26 +315,26 @@ void scanDirectory(const fs::path& directory, std::vector<AppEntry>& apps,
             std::error_code typeError;
             if (it->is_directory(typeError)) {
                 if (recursive && !shouldSkipDirectory(path)) pending.push_back(path);
-            } else if (it->is_regular_file(typeError) && hasExecutableExtension(path)) {
-                std::wstring extension = path.extension().wstring();
-                for (auto& character : extension) character = static_cast<wchar_t>(towlower(character));
-                if (!isExecutableFile(path, extension)) continue;
+            } else if (it->is_regular_file(typeError)) {
+                indexed.fetch_add(1, std::memory_order_relaxed);
+                if (hasExecutableExtension(path)) {
+                    std::wstring extension = path.extension().wstring();
+                    for (auto& character : extension) character = static_cast<wchar_t>(towlower(character));
+                    if (!isExecutableFile(path, extension)) continue;
 
-                                AppEntry app;
-                app.id = L"disk:" + path.wstring();
-                app.name = path.stem().wstring();
-                app.target = path.wstring();
-                app.path = path.wstring();
-                app.kind = (extension == L".ps1" || extension == L".bat") ? L"script" : L"portable";
-                app.group = L"Detectados";
-                if (seen.count(app.id) == 0) {
-                    indexed.fetch_add(1, std::memory_order_relaxed);
-                }
-                addApp(apps, seen, std::move(app));
+                    AppEntry app;
+                    app.id = L"disk:" + path.wstring();
+                    app.name = path.stem().wstring();
+                    app.target = path.wstring();
+                    app.path = path.wstring();
+                    app.kind = (extension == L".ps1" || extension == L".bat") ? L"script" : L"portable";
+                    app.group = L"Detectados";
+                    addApp(apps, seen, std::move(app));
 
-                if (apps.size() >= 20000) {
-                    stopped = true;
-                    return;
+                    if (apps.size() >= 20000) {
+                        stopped = true;
+                        return;
+                    }
                 }
             }
 

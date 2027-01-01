@@ -12,6 +12,10 @@
 - [x] El escaneo se divide por subcarpetas de cada unidad para usar varios hilos incluso en una sola unidad.
 - [x] `build.bat` ahora arranca desde su propio directorio, así compila aunque se lance desde otra carpeta.
 
+[31-12-2026 21:35] Mejora (build .32):
+- [x] El contador ahora cuenta todos los archivos procesados, no solo ejecutables; así no se queda plano mientras se recorren carpetas sin executables.
+- [x] La alerta final muestra archivos indexados, ejecutables y aplicaciones.
+
 [31-12-2026 20:50] Mejora (build .30):
 - [x] Refuerzo de la caché: si la lectura de `apps` termina en error, se descarta la caché y se escanea de nuevo.
 
