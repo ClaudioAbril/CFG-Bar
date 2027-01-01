@@ -88,7 +88,7 @@ bool loadDiskCache(const std::filesystem::path& dbPath,
                             statement = nullptr;
                             if (sqlite3_prepare_v2(
                                     db,
-                                    "SELECT id, name, path, kind, grp FROM apps ORDER BY rowid",
+                                    "SELECT id, name, path, kind, grp, size, mtime_utc FROM apps ORDER BY rowid",
                                     -1, &statement, nullptr) == SQLITE_OK) {
                                 bool loaded = true;
                                 int rc = SQLITE_OK;
@@ -98,6 +98,8 @@ bool loadDiskCache(const std::filesystem::path& dbPath,
                                     const auto* path = sqlite3_column_text(statement, 2);
                                     const auto* kind = sqlite3_column_text(statement, 3);
                                     const auto* group = sqlite3_column_text(statement, 4);
+                                    const sqlite3_int64 size = sqlite3_column_int64(statement, 5);
+                                    const sqlite3_int64 mtime = sqlite3_column_int64(statement, 6);
                                     if (id == nullptr || name == nullptr || path == nullptr) {
                                         loaded = false;
                                         break;
@@ -109,6 +111,8 @@ bool loadDiskCache(const std::filesystem::path& dbPath,
                                     app.target = app.path;
                                     app.kind = fromUtf8(reinterpret_cast<const char*>(kind));
                                     app.group = fromUtf8(reinterpret_cast<const char*>(group));
+                                    app.size = static_cast<unsigned long long>(size);
+                                    app.mtime_utc = static_cast<unsigned long long>(mtime);
                                     if (!app.name.empty() && !app.path.empty()) {
                                         apps.push_back(std::move(app));
                                     }
@@ -156,14 +160,16 @@ bool saveDiskCache(const std::filesystem::path& dbPath,
                  "DROP TABLE IF EXISTS meta; "
                  "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL); "
                  "CREATE TABLE apps (id TEXT PRIMARY KEY, name TEXT NOT NULL, "
-                 "path TEXT NOT NULL UNIQUE, kind TEXT NOT NULL, grp TEXT NOT NULL);")) {
+                 "path TEXT NOT NULL UNIQUE, kind TEXT NOT NULL, grp TEXT NOT NULL, "
+                 "size INTEGER NOT NULL DEFAULT 0, mtime_utc INTEGER NOT NULL DEFAULT 0);")) {
             const std::string meta = "INSERT INTO meta(key, value) VALUES('schema', '1'); "
                                     "INSERT INTO meta(key, value) VALUES('scan_time', " +
                                     std::to_string(static_cast<long long>(std::time(nullptr))) + ");";
             if (run(meta)) {
                 sqlite3_stmt* statement = nullptr;
                 const char* insert =
-                    "INSERT INTO apps(id, name, path, kind, grp) VALUES(?, ?, ?, ?, ?)";
+                    "INSERT INTO apps(id, name, path, kind, grp, size, mtime_utc) "
+                    "VALUES(?, ?, ?, ?, ?, ?, ?)";
                 if (sqlite3_prepare_v2(db, insert, -1, &statement, nullptr) == SQLITE_OK) {
                     bool inserted = true;
                     for (const auto& app : apps) {
@@ -173,6 +179,8 @@ bool saveDiskCache(const std::filesystem::path& dbPath,
                         sqlite3_bind_text(statement, 3, toUtf8(app.path).c_str(), -1, SQLITE_TRANSIENT);
                         sqlite3_bind_text(statement, 4, toUtf8(app.kind).c_str(), -1, SQLITE_TRANSIENT);
                         sqlite3_bind_text(statement, 5, toUtf8(app.group).c_str(), -1, SQLITE_TRANSIENT);
+                        sqlite3_bind_int64(statement, 6, static_cast<sqlite3_int64>(app.size));
+                        sqlite3_bind_int64(statement, 7, static_cast<sqlite3_int64>(app.mtime_utc));
                         if (sqlite3_step(statement) != SQLITE_DONE) {
                             inserted = false;
                             break;

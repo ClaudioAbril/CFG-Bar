@@ -1,5 +1,11 @@
 # DEVELOPMENT_LOG
 
+[01-01-2027] Mejora (build .36):
+- [x] Caché de ejecutables con tamaño y fecha de última escritura. `Ctrl+R` hace un escaneo incremental: recorre las carpetas, compara cada ejecutable y clasifica nuevos, modificados y sin cambios.
+- [x] La alerta final y el diag muestran archivos vistos, nuevos, modificados y sin cambios. Si el escaneo no termina completo, no reemplaza ni guarda la caché.
+- [x] El recorrido de carpetas sigue siendo necesario para detectar archivos nuevos o borrados; la caché evita tratar como nuevos/modificados los ejecutables conocidos sin cambios.
+- [x] Probado con árbol temporal: primer escaneo nuevo/igual, segundo con un archivo modificado y otro nuevo; y prueba de round-trip de tamaño/fecha en SQLite.
+
 [31-12-2026 20:10] Mejora (build .28):
 - [x] Caché de escaneo en SQLite: `config\disk_scan.sqlite` (y `dist\config\disk_scan.sqlite` al compilar). Si la caché tiene menos de 12 h, al iniciar no se reescanea; `Ctrl+R` fuerza el escaneo completo.
 

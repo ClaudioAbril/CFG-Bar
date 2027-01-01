@@ -12,6 +12,7 @@
 #include <set>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -322,15 +323,43 @@ struct DirectoryTracker {
     }
 };
 
-void scanDirectory(const fs::path& directory, std::vector<AppEntry>& apps,
+struct FileMeta {
+    unsigned long long size = 0;
+    unsigned long long mtime_utc = 0;
+    bool valid = false;
+};
+
+FileMeta readFileMeta(const fs::path& path) {
+    WIN32_FILE_ATTRIBUTE_DATA data{};
+    if (GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &data) == 0) return {};
+    FileMeta meta;
+    meta.size = (static_cast<unsigned long long>(data.nFileSizeHigh) << 32) |
+                static_cast<unsigned long long>(data.nFileSizeLow);
+    meta.mtime_utc = (static_cast<unsigned long long>(data.ftLastWriteTime.dwHighDateTime) << 32) |
+                     static_cast<unsigned long long>(data.ftLastWriteTime.dwLowDateTime);
+    meta.valid = true;
+    return meta;
+}
+
+bool isPermissionError(const std::error_code& error) {
+    return error.value() == ERROR_ACCESS_DENIED ||
+           error.value() == ERROR_SHARING_VIOLATION;
+}
+
+bool scanDirectory(const fs::path& directory, std::vector<AppEntry>& apps,
                    std::set<std::wstring>& seen, bool& stopped,
                    std::atomic<unsigned long long>& indexed,
                    std::shared_ptr<DirectoryTracker> tracker,
-                   bool recursive = true) {
+                   bool recursive = true,
+                   const std::unordered_map<std::wstring, const AppEntry*>* previous = nullptr,
+                   std::atomic<unsigned long long>* newApps = nullptr,
+                   std::atomic<unsigned long long>* changedApps = nullptr,
+                   std::atomic<unsigned long long>* unchangedApps = nullptr) {
     // Stack manual: recursive_directory_iterator can stop when it hits an inaccessible folder.
     std::vector<fs::path> pending;
     pending.push_back(directory);
 
+    bool complete = true;
     while (!pending.empty() && !stopped) {
         const fs::path current = pending.back();
         pending.pop_back();
@@ -338,8 +367,12 @@ void scanDirectory(const fs::path& directory, std::vector<AppEntry>& apps,
         if (!tracker->mark(current)) continue;
 
         std::error_code error;
-        fs::directory_iterator it(current, fs::directory_options::skip_permission_denied, error);
-        if (error) continue;
+                fs::directory_iterator it(current, fs::directory_options::skip_permission_denied, error);
+                if (error) {
+                    if (isPermissionError(error)) continue;
+                    complete = false;
+                    continue;
+                }
 
         const fs::directory_iterator end;
         while (it != end) {
@@ -356,6 +389,23 @@ void scanDirectory(const fs::path& directory, std::vector<AppEntry>& apps,
                     for (auto& character : extension) character = static_cast<wchar_t>(towlower(character));
                     if (!isExecutableFile(path, extension)) continue;
 
+                    const FileMeta meta = readFileMeta(path);
+                    const AppEntry* oldApp = nullptr;
+                    if (previous) {
+                        const auto oldIt = previous->find(path.wstring());
+                        if (oldIt != previous->end()) oldApp = oldIt->second;
+                    }
+
+                    const bool unchanged = oldApp != nullptr && meta.valid &&
+                        oldApp->size == meta.size && oldApp->mtime_utc == meta.mtime_utc;
+                    if (unchanged) {
+                        if (unchangedApps) unchangedApps->fetch_add(1, std::memory_order_relaxed);
+                    } else if (oldApp != nullptr) {
+                        if (changedApps) changedApps->fetch_add(1, std::memory_order_relaxed);
+                    } else {
+                        if (newApps) newApps->fetch_add(1, std::memory_order_relaxed);
+                    }
+
                     AppEntry app;
                     app.id = L"disk:" + path.wstring();
                     app.name = path.stem().wstring();
@@ -363,25 +413,35 @@ void scanDirectory(const fs::path& directory, std::vector<AppEntry>& apps,
                     app.path = path.wstring();
                     app.kind = (extension == L".ps1" || extension == L".bat") ? L"script" : L"portable";
                     app.group = L"Detectados";
+                    app.size = meta.size;
+                    app.mtime_utc = meta.mtime_utc;
                     addApp(apps, seen, std::move(app));
 
                     if (apps.size() >= 20000) {
                         stopped = true;
-                        return;
+                        return false;
                     }
                 }
             }
 
             it.increment(error);
-            if (error) {
-                error.clear();
-                break;
-            }
+                        if (error) {
+                            error.clear();
+                            if (!isPermissionError(error)) complete = false;
+                            break;
+                        }
         }
     }
+    return complete && !stopped;
 }
 
-std::vector<AppEntry> discoverExecutables(std::atomic<unsigned long long>& indexed) {
+std::vector<AppEntry> discoverExecutables(
+    std::atomic<unsigned long long>& indexed,
+    const std::vector<AppEntry>& previous,
+    std::atomic<unsigned long long>& newApps,
+    std::atomic<unsigned long long>& changedApps,
+    std::atomic<unsigned long long>& unchangedApps,
+    bool& complete) {
     const DWORD drives = GetLogicalDrives();
     std::vector<fs::path> roots;
     for (DWORD drive = 0; drive < 26; ++drive) {
@@ -420,36 +480,51 @@ std::vector<AppEntry> discoverExecutables(std::atomic<unsigned long long>& index
     }
 
     const auto tracker = std::make_shared<DirectoryTracker>();
-    const unsigned workerCount = static_cast<unsigned>(std::min<size_t>(5, std::max<size_t>(1, tasks.size())));
-    std::vector<std::vector<AppEntry>> partial(workerCount);
-    std::vector<std::thread> workers;
-    workers.reserve(workerCount);
+        if (tasks.empty()) {
+            complete = false;
+            return {};
+        }
+        std::unordered_map<std::wstring, const AppEntry*> previousByPath;
+        previousByPath.reserve(previous.size());
+        for (const auto& app : previous) previousByPath[app.path] = &app;
 
-    for (unsigned worker = 0; worker < workerCount; ++worker) {
-        workers.emplace_back([&, worker] {
-            try {
-                std::vector<AppEntry> localApps;
-                std::set<std::wstring> localSeen;
-                bool stopped = false;
-                for (size_t index = worker; index < tasks.size() && !stopped; index += workerCount) {
-                    scanDirectory(tasks[index].root, localApps, localSeen, stopped,
-                                  indexed, tracker, tasks[index].recursive);
+        const unsigned workerCount = static_cast<unsigned>(std::min<size_t>(5, std::max<size_t>(1, tasks.size())));
+        std::vector<std::vector<AppEntry>> partial(workerCount);
+        std::vector<std::thread> workers;
+        std::atomic<bool> scanComplete{true};
+        workers.reserve(workerCount);
+
+        for (unsigned worker = 0; worker < workerCount; ++worker) {
+            workers.emplace_back([&, worker] {
+                try {
+                    std::vector<AppEntry> localApps;
+                    std::set<std::wstring> localSeen;
+                    bool stopped = false;
+                    for (size_t index = worker; index < tasks.size() && !stopped; index += workerCount) {
+                        if (!scanDirectory(tasks[index].root, localApps, localSeen, stopped,
+                                           indexed, tracker, tasks[index].recursive,
+                                           &previousByPath, &newApps, &changedApps,
+                                           &unchangedApps)) {
+                            scanComplete.store(false, std::memory_order_relaxed);
+                        }
+                    }
+                    partial[worker] = std::move(localApps);
+                } catch (...) {
+                    partial[worker].clear();
+                    scanComplete.store(false, std::memory_order_relaxed);
                 }
-                partial[worker] = std::move(localApps);
-            } catch (...) {
-                partial[worker].clear();
-            }
-        });
-    }
-    for (auto& thread : workers) thread.join();
+            });
+        }
+        for (auto& thread : workers) thread.join();
 
-    std::vector<AppEntry> apps;
-    std::set<std::wstring> seen;
-    for (auto& batch : partial) {
-        for (auto& app : batch) addApp(apps, seen, std::move(app));
+        std::vector<AppEntry> apps;
+        std::set<std::wstring> seen;
+        for (auto& batch : partial) {
+            for (auto& app : batch) addApp(apps, seen, std::move(app));
+        }
+        complete = scanComplete.load(std::memory_order_relaxed);
+        return apps;
     }
-    return apps;
-}
 
 std::wstring utf8ToWide(const std::string& text) {
     if (text.empty()) return {};

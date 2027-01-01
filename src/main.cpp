@@ -28,7 +28,7 @@
 namespace fs = std::filesystem;
 
 const wchar_t kWindowClass[] = L"CFGBarWindow";
-wchar_t kBuild[] = L"2026-12-31.35";
+wchar_t kBuild[] = L"2027-01-01.36";
 
 namespace {
 
@@ -107,6 +107,9 @@ std::vector<AppEntry> g_diskApps;
 std::atomic<bool> g_scanRunning{false};
 std::atomic<bool> g_scanCancel{false};
 std::atomic<unsigned long long> g_indexedCount{0};
+std::atomic<unsigned long long> g_newApps{0};
+std::atomic<unsigned long long> g_changedApps{0};
+std::atomic<unsigned long long> g_unchangedApps{0};
 
 bool g_calculator = false;
 double g_calculatorValue = 0.0;
@@ -571,15 +574,40 @@ void startDiskScan() {
     g_scanCancel.store(false);
     g_scanRunning.store(true);
     g_indexedCount.store(0);
+    g_newApps.store(0);
+    g_changedApps.store(0);
+    g_unchangedApps.store(0);
     SetTimer(g_hwnd, kScanTimer, 120, nullptr);
     updateStatus(L"Buscando ejecutables…");
 
     std::thread([&] {
         diagLog(L"scan start");
         try {
-            auto results = discoverExecutables(g_indexedCount);
-            diagLog(L"scan done " + std::to_wstring(results.size()));
+            bool complete = false;
+            auto results = discoverExecutables(g_indexedCount, g_diskApps, g_newApps,
+                                              g_changedApps, g_unchangedApps, complete);
+            diagLog(L"scan done apps=" + std::to_wstring(results.size()) +
+                    L" complete=" + (complete ? L"1" : L"0") +
+                    L" new=" + std::to_wstring(g_newApps.load()) +
+                    L" changed=" + std::to_wstring(g_changedApps.load()) +
+                    L" unchanged=" + std::to_wstring(g_unchangedApps.load()));
             if (g_scanCancel.load()) {
+                g_scanRunning.store(false);
+                return;
+            }
+
+            if (!complete) {
+                if (g_hwnd != nullptr) {
+                    auto* owned = new std::wstring(
+                        L"El escaneo no terminó completo y la caché se conservó.\n"
+                        L"Archivos vistos: " + std::to_wstring(g_indexedCount.load()) + L"\n"
+                        L"Nuevos: " + std::to_wstring(g_newApps.load()) +
+                        L"\nModificados: " + std::to_wstring(g_changedApps.load()) +
+                        L"\nSin cambios: " + std::to_wstring(g_unchangedApps.load()));
+                    if (!PostMessageW(g_hwnd, kScanErrorMessage, 0, reinterpret_cast<LPARAM>(owned))) {
+                        delete owned;
+                    }
+                }
                 g_scanRunning.store(false);
                 return;
             }
@@ -627,8 +655,14 @@ void handleScanDone(std::vector<AppEntry>* results) {
             diagLog(L"scan applied apps=" + std::to_wstring(g_apps.size()) +
                     L" disk=" + std::to_wstring(g_diskApps.size()));
             const std::wstring message = L"Indexación completada.\n\n"
-                                         L"Archivos indexados: " +
+                                         L"Archivos vistos: " +
                                          std::to_wstring(g_indexedCount.load()) +
+                                         L"\nNuevos: " +
+                                         std::to_wstring(g_newApps.load()) +
+                                         L"\nModificados: " +
+                                         std::to_wstring(g_changedApps.load()) +
+                                         L"\nSin cambios: " +
+                                         std::to_wstring(g_unchangedApps.load()) +
                                          L"\nEjecutables: " + std::to_wstring(g_diskApps.size()) +
                                          L"\nAplicaciones: " + std::to_wstring(g_apps.size());
             MessageBoxW(g_hwnd, message.c_str(), L"Indexación completada",
