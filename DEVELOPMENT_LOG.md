@@ -19,6 +19,9 @@
 [31-12-2026 23:10] Mejora (build .33):
 - [x] Corregido el escaneo que repetía carpetas por junctions/symlinks: ahora se ignoran los reparse points, así el contador no crece sin límite.
 
+[31-12-2026 23:40] Mejora (build .34):
+- [x] Añadido seguimiento global de carpetas canónicas: no se escanea dos veces la misma ruta entre tareas/hilos, además de ignorar reparse points.
+
 [31-12-2026 20:50] Mejora (build .30):
 - [x] Refuerzo de la caché: si la lectura de `apps` termina en error, se descarta la caché y se escanea de nuevo.
 

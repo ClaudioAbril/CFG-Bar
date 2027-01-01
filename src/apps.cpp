@@ -7,6 +7,8 @@
 #include <cwctype>
 #include <filesystem>
 #include <fstream>
+#include <memory>
+#include <mutex>
 #include <set>
 #include <string>
 #include <thread>
@@ -299,9 +301,20 @@ bool shouldSkipDirectory(const fs::path& path) {
 
 } // namespace
 
+struct DirectoryTracker {
+    std::set<fs::path> paths;
+    std::mutex mutex;
+
+    bool mark(const fs::path& path) {
+        std::lock_guard<std::mutex> lock(mutex);
+        return paths.insert(path).second;
+    }
+};
+
 void scanDirectory(const fs::path& directory, std::vector<AppEntry>& apps,
                    std::set<std::wstring>& seen, bool& stopped,
                    std::atomic<unsigned long long>& indexed,
+                   std::shared_ptr<DirectoryTracker> tracker,
                    bool recursive = true) {
     // Stack manual: recursive_directory_iterator can stop when it hits an inaccessible folder.
     std::vector<fs::path> pending;
@@ -310,6 +323,11 @@ void scanDirectory(const fs::path& directory, std::vector<AppEntry>& apps,
     while (!pending.empty() && !stopped) {
         const fs::path current = pending.back();
         pending.pop_back();
+
+        std::error_code canonicalError;
+        const fs::path canonical = fs::weakly_canonical(current, canonicalError);
+        const fs::path key = canonicalError ? fs::absolute(current).lexically_normal() : canonical;
+        if (!tracker->mark(key)) continue;
 
         std::error_code error;
         fs::directory_iterator it(current, fs::directory_options::skip_permission_denied, error);
@@ -393,6 +411,7 @@ std::vector<AppEntry> discoverExecutables(std::atomic<unsigned long long>& index
         }
     }
 
+    const auto tracker = std::make_shared<DirectoryTracker>();
     const unsigned workerCount = static_cast<unsigned>(std::min<size_t>(5, std::max<size_t>(1, tasks.size())));
     std::vector<std::vector<AppEntry>> partial(workerCount);
     std::vector<std::thread> workers;
@@ -406,7 +425,7 @@ std::vector<AppEntry> discoverExecutables(std::atomic<unsigned long long>& index
                 bool stopped = false;
                 for (size_t index = worker; index < tasks.size() && !stopped; index += workerCount) {
                     scanDirectory(tasks[index].root, localApps, localSeen, stopped,
-                                  indexed, tasks[index].recursive);
+                                  indexed, tracker, tasks[index].recursive);
                 }
                 partial[worker] = std::move(localApps);
             } catch (...) {
