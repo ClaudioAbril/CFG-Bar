@@ -1,5 +1,6 @@
 @echo off
 setlocal
+cd /d "%~dp0"
 gcc -c third_party\sqlite3\sqlite3.c -Ithird_party\sqlite3 -o sqlite3.o
 if errorlevel 1 exit /b 1
 g++ -std=c++20 -O2 -mwindows -s ^

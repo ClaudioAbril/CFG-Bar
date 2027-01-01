@@ -30,7 +30,7 @@ Requiere MinGW-w64 con g++ 15 y las librerías de Direct2D/DirectWrite (incluida
 - La ventana se mueve arrastrando el borde superior o los laterales.
 - La última posición se guarda en `config/settings.txt` (`window_x`/`window_y`) y se restaura al abrir. Cambiar la opacidad conserva esas coordenadas.
 - Al iniciar, CFG-Bar escanea en segundo plano todas las unidades fijas con hasta 5 hilos y agrega a la lista los `.exe`, `.com`, `.bat` y `.ps1` que encuentra (grupo `Detectados`). Los detectados se muestran como `nombre (ruta completa)` para distinguir archivos con el mismo nombre en distintas carpetas. Durante el escaneo, el pie del mensaje muestra puntos animados. Omite carpetas del sistema y cachés comunes para mantener la vista rápida. La lista se mantiene en memoria; no se modifica `config/apps.txt`.
-- El resultado del escaneo de disco se cachea en `config\disk_scan.sqlite`. Si la caché tiene menos de 12 h, al iniciar no se vuelve a escanear; `Ctrl+R` fuerza el escaneo completo.
+- El resultado del escaneo de disco se cachea en `config\disk_scan.sqlite`. Si la caché tiene menos de 12 h, al iniciar no se vuelve a escanear; `Ctrl+R` fuerza el escaneo completo. Durante el escaneo el pie muestra la cantidad de archivos indexados y, al terminar, aparece una alerta con ese total.
 - Además agrega por defecto las apps UWP instaladas, usando su AUMID con `shell:AppsFolder` (grupo `Apps de Windows`). Las apps ya definidas en `config/apps.txt` no se duplican.
 
 ## Configuración

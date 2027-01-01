@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <string>
 #include <vector>
 
@@ -21,4 +22,4 @@ struct AppEntry {
 };
 
 std::vector<AppEntry> discoverApps();
-std::vector<AppEntry> discoverExecutables();
+std::vector<AppEntry> discoverExecutables(std::atomic<unsigned long long>& indexed);

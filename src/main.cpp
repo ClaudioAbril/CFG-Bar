@@ -28,7 +28,7 @@
 namespace fs = std::filesystem;
 
 const wchar_t kWindowClass[] = L"CFGBarWindow";
-wchar_t kBuild[] = L"2026-12-31.30";
+wchar_t kBuild[] = L"2026-12-31.31";
 
 namespace {
 
@@ -106,7 +106,7 @@ constexpr UINT kScanTimer = WM_APP + 3;
 std::vector<AppEntry> g_diskApps;
 std::atomic<bool> g_scanRunning{false};
 std::atomic<bool> g_scanCancel{false};
-int g_scanFrame = 0;
+std::atomic<unsigned long long> g_indexedCount{0};
 
 bool g_calculator = false;
 double g_calculatorValue = 0.0;
@@ -570,14 +570,14 @@ void startDiskScan() {
 
     g_scanCancel.store(false);
     g_scanRunning.store(true);
-    g_scanFrame = 0;
+    g_indexedCount.store(0);
     SetTimer(g_hwnd, kScanTimer, 120, nullptr);
     updateStatus(L"Buscando ejecutables…");
 
-    std::thread([] {
+    std::thread([&] {
         diagLog(L"scan start");
         try {
-            auto results = discoverExecutables();
+            auto results = discoverExecutables(g_indexedCount);
             diagLog(L"scan done " + std::to_wstring(results.size()));
             if (g_scanCancel.load()) {
                 g_scanRunning.store(false);
@@ -626,6 +626,12 @@ void handleScanDone(std::vector<AppEntry>* results) {
                          L" (" + std::to_wstring(g_diskApps.size()) + L" ejecutables)");
             diagLog(L"scan applied apps=" + std::to_wstring(g_apps.size()) +
                     L" disk=" + std::to_wstring(g_diskApps.size()));
+            const std::wstring message = L"Indexación completada.\n\n"
+                                         L"Archivos indexados: " +
+                                         std::to_wstring(g_diskApps.size()) +
+                                         L"\nAplicaciones: " + std::to_wstring(g_apps.size());
+            MessageBoxW(g_hwnd, message.c_str(), L"Indexación completada",
+                        MB_OK | MB_ICONINFORMATION);
         }
         g_scanRunning.store(false);
     } catch (const std::exception& error) {
@@ -941,9 +947,7 @@ void drawUI() {
 
         std::wstring footerStatus = g_status;
     if (g_scanRunning.load()) {
-        const wchar_t* frames[] = {L"", L".", L"..", L"..."};
-        footerStatus += L" ";
-        footerStatus += frames[g_scanFrame % 4];
+        footerStatus += L" · " + std::to_wstring(g_indexedCount.load()) + L" archivos";
     }
     drawText(g_rt, g_smallFormat, footerStatus, D2D1_RECT_F{16.0f, footerY + 8.0f, 420.0f, footerY + 28.0f},
              g_mutedBrush);
@@ -1377,8 +1381,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
         case WM_TIMER: {
             if (wParam == kScanTimer) {
                 if (g_scanRunning.load()) {
-                    g_scanFrame = (g_scanFrame + 1) % 4;
-                    InvalidateRect(g_hwnd, nullptr, FALSE);
+                    InvalidateRect(hwnd, nullptr, FALSE);
                 }
                 return 0;
             }

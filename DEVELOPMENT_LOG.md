@@ -6,6 +6,12 @@
 [31-12-2026 20:35] Mejora (build .29):
 - [x] Corregida la carga de la caché SQLite: se finaliza el statement antes de leer `apps`, así la caché fresca se usa sin escanear.
 
+[31-12-2026 21:05] Mejora (build .31):
+- [x] Durante el escaneo, el pie muestra la cantidad de archivos indexados en lugar de puntos animados.
+- [x] Al terminar el indexado se muestra una alerta con la cantidad de archivos indexados y de aplicaciones.
+- [x] El escaneo se divide por subcarpetas de cada unidad para usar varios hilos incluso en una sola unidad.
+- [x] `build.bat` ahora arranca desde su propio directorio, así compila aunque se lance desde otra carpeta.
+
 [31-12-2026 20:50] Mejora (build .30):
 - [x] Refuerzo de la caché: si la lectura de `apps` termina en error, se descarta la caché y se escanea de nuevo.
 
@@ -48,4 +54,8 @@
 - [x] Debe guardar la última posición de la ventana. Las coordenadas deben guardarse en el archivo settings.txt.
 - [x] Al hacer click en el cuadro de búsqueda, antes de comenzar a escribir una nueva búsqueda, debería limpiarse lo escrito anteriormente. Por ejemplo: Antes había buscado "note" al hacer click y comenzar a escribir visual ahora queda así "notevisual", así que debería borrarse "note" antes de comenzar a escribir "visual" y mostrarse un cursor indicando donde se escribe. Implementado en build .25.
 - [x] Puedes mostrar junto al mensaje "Buscando ejecutables... " el directorio que se está escaneando, para tener una idea de cuanto falta para que acabe la búsqueda? Si no es posible, mientras esté activa labúsqueda, puedes mostrar algún indicador en movimiento? Implementado en build .27: mientras escanea, el pie muestra puntos animados.
+- [x] Luego de terminado el indexado, puedes poner una alerta de finalización del proceso con la cantidad de archivos indexados.
+- [x] Junto al mensaje "Buscando ejecutables...  en lugar de los puntos en movimiento, puedes mostrar la cantidad de archivos indexados, ya que con ver crecer el número el usuario sabrá que el proceso esta en curso.
+
+
 

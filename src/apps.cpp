@@ -294,7 +294,9 @@ bool shouldSkipDirectory(const fs::path& path) {
 } // namespace
 
 void scanDirectory(const fs::path& directory, std::vector<AppEntry>& apps,
-                   std::set<std::wstring>& seen, bool& stopped) {
+                   std::set<std::wstring>& seen, bool& stopped,
+                   std::atomic<unsigned long long>& indexed,
+                   bool recursive = true) {
     // Stack manual: recursive_directory_iterator can stop when it hits an inaccessible folder.
     std::vector<fs::path> pending;
     pending.push_back(directory);
@@ -312,7 +314,7 @@ void scanDirectory(const fs::path& directory, std::vector<AppEntry>& apps,
             const fs::path path = it->path();
             std::error_code typeError;
             if (it->is_directory(typeError)) {
-                if (!shouldSkipDirectory(path)) pending.push_back(path);
+                if (recursive && !shouldSkipDirectory(path)) pending.push_back(path);
             } else if (it->is_regular_file(typeError) && hasExecutableExtension(path)) {
                 std::wstring extension = path.extension().wstring();
                 for (auto& character : extension) character = static_cast<wchar_t>(towlower(character));
@@ -325,6 +327,9 @@ void scanDirectory(const fs::path& directory, std::vector<AppEntry>& apps,
                 app.path = path.wstring();
                 app.kind = (extension == L".ps1" || extension == L".bat") ? L"script" : L"portable";
                 app.group = L"Detectados";
+                if (seen.count(app.id) == 0) {
+                    indexed.fetch_add(1, std::memory_order_relaxed);
+                }
                 addApp(apps, seen, std::move(app));
 
                 if (apps.size() >= 20000) {
@@ -342,7 +347,7 @@ void scanDirectory(const fs::path& directory, std::vector<AppEntry>& apps,
     }
 }
 
-std::vector<AppEntry> discoverExecutables() {
+std::vector<AppEntry> discoverExecutables(std::atomic<unsigned long long>& indexed) {
     const DWORD drives = GetLogicalDrives();
     std::vector<fs::path> roots;
     for (DWORD drive = 0; drive < 26; ++drive) {
@@ -354,7 +359,32 @@ std::vector<AppEntry> discoverExecutables() {
         roots.push_back(root);
     }
 
-    const unsigned workerCount = static_cast<unsigned>(std::min<size_t>(5, roots.size()));
+    struct ScanTask {
+        fs::path root;
+        bool recursive;
+    };
+    std::vector<ScanTask> tasks;
+    for (const auto& root : roots) {
+        tasks.push_back({root, false});
+        std::error_code error;
+        fs::directory_iterator it(root, fs::directory_options::skip_permission_denied, error);
+        if (!error) {
+            const fs::directory_iterator end;
+            while (it != end) {
+                std::error_code typeError;
+                if (it->is_directory(typeError) && !shouldSkipDirectory(it->path())) {
+                    tasks.push_back({it->path(), true});
+                }
+                it.increment(error);
+                if (error) {
+                    error.clear();
+                    break;
+                }
+            }
+        }
+    }
+
+    const unsigned workerCount = static_cast<unsigned>(std::min<size_t>(5, std::max<size_t>(1, tasks.size())));
     std::vector<std::vector<AppEntry>> partial(workerCount);
     std::vector<std::thread> workers;
     workers.reserve(workerCount);
@@ -365,8 +395,9 @@ std::vector<AppEntry> discoverExecutables() {
                 std::vector<AppEntry> localApps;
                 std::set<std::wstring> localSeen;
                 bool stopped = false;
-                for (size_t index = worker; index < roots.size() && !stopped; index += workerCount) {
-                    scanDirectory(roots[index], localApps, localSeen, stopped);
+                for (size_t index = worker; index < tasks.size() && !stopped; index += workerCount) {
+                    scanDirectory(tasks[index].root, localApps, localSeen, stopped,
+                                  indexed, tasks[index].recursive);
                 }
                 partial[worker] = std::move(localApps);
             } catch (...) {
