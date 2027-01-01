@@ -342,8 +342,10 @@ FileMeta readFileMeta(const fs::path& path) {
 }
 
 bool isPermissionError(const std::error_code& error) {
+    // Windows may report protected directories to directory_iterator as invalid argument.
     return error.value() == ERROR_ACCESS_DENIED ||
-           error.value() == ERROR_SHARING_VIOLATION;
+           error.value() == ERROR_SHARING_VIOLATION ||
+           error.value() == 22;
 }
 
 bool scanDirectory(const fs::path& directory, std::vector<AppEntry>& apps,
@@ -366,13 +368,13 @@ bool scanDirectory(const fs::path& directory, std::vector<AppEntry>& apps,
 
         if (!tracker->mark(current)) continue;
 
-        std::error_code error;
-                fs::directory_iterator it(current, fs::directory_options::skip_permission_denied, error);
-                if (error) {
-                    if (isPermissionError(error)) continue;
-                    complete = false;
-                    continue;
-                }
+                std::error_code error;
+                        fs::directory_iterator it(current, fs::directory_options::skip_permission_denied, error);
+        if (error) {
+            if (isPermissionError(error)) continue;
+            complete = false;
+            continue;
+        }
 
         const fs::directory_iterator end;
         while (it != end) {
@@ -387,49 +389,49 @@ bool scanDirectory(const fs::path& directory, std::vector<AppEntry>& apps,
                 if (hasExecutableExtension(path)) {
                     std::wstring extension = path.extension().wstring();
                     for (auto& character : extension) character = static_cast<wchar_t>(towlower(character));
-                    if (!isExecutableFile(path, extension)) continue;
+                    if (isExecutableFile(path, extension)) {
+                        const FileMeta meta = readFileMeta(path);
+                        const AppEntry* oldApp = nullptr;
+                        if (previous) {
+                            const auto oldIt = previous->find(path.wstring());
+                            if (oldIt != previous->end()) oldApp = oldIt->second;
+                        }
 
-                    const FileMeta meta = readFileMeta(path);
-                    const AppEntry* oldApp = nullptr;
-                    if (previous) {
-                        const auto oldIt = previous->find(path.wstring());
-                        if (oldIt != previous->end()) oldApp = oldIt->second;
-                    }
+                        const bool unchanged = oldApp != nullptr && meta.valid &&
+                            oldApp->size == meta.size && oldApp->mtime_utc == meta.mtime_utc;
+                        if (unchanged) {
+                            if (unchangedApps) unchangedApps->fetch_add(1, std::memory_order_relaxed);
+                        } else if (oldApp != nullptr) {
+                            if (changedApps) changedApps->fetch_add(1, std::memory_order_relaxed);
+                        } else {
+                            if (newApps) newApps->fetch_add(1, std::memory_order_relaxed);
+                        }
 
-                    const bool unchanged = oldApp != nullptr && meta.valid &&
-                        oldApp->size == meta.size && oldApp->mtime_utc == meta.mtime_utc;
-                    if (unchanged) {
-                        if (unchangedApps) unchangedApps->fetch_add(1, std::memory_order_relaxed);
-                    } else if (oldApp != nullptr) {
-                        if (changedApps) changedApps->fetch_add(1, std::memory_order_relaxed);
-                    } else {
-                        if (newApps) newApps->fetch_add(1, std::memory_order_relaxed);
-                    }
+                        AppEntry app;
+                        app.id = L"disk:" + path.wstring();
+                        app.name = path.stem().wstring();
+                        app.target = path.wstring();
+                        app.path = path.wstring();
+                        app.kind = (extension == L".ps1" || extension == L".bat") ? L"script" : L"portable";
+                        app.group = L"Detectados";
+                        app.size = meta.size;
+                        app.mtime_utc = meta.mtime_utc;
+                        addApp(apps, seen, std::move(app));
 
-                    AppEntry app;
-                    app.id = L"disk:" + path.wstring();
-                    app.name = path.stem().wstring();
-                    app.target = path.wstring();
-                    app.path = path.wstring();
-                    app.kind = (extension == L".ps1" || extension == L".bat") ? L"script" : L"portable";
-                    app.group = L"Detectados";
-                    app.size = meta.size;
-                    app.mtime_utc = meta.mtime_utc;
-                    addApp(apps, seen, std::move(app));
-
-                    if (apps.size() >= 20000) {
-                        stopped = true;
-                        return false;
+                        if (apps.size() >= 20000) {
+                            stopped = true;
+                            return false;
+                        }
                     }
                 }
             }
 
             it.increment(error);
-                        if (error) {
-                            error.clear();
-                            if (!isPermissionError(error)) complete = false;
-                            break;
-                        }
+            if (error) {
+                error.clear();
+                if (!isPermissionError(error)) complete = false;
+                break;
+            }
         }
     }
     return complete && !stopped;

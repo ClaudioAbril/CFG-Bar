@@ -1,5 +1,12 @@
 # DEVELOPMENT_LOG
 
+[01-01-2027 19:37] Corrección (build .37):
+- [x] Corregido el bucle infinito del escaneo al encontrar archivos `.com` con `@` en el nombre: el `continue` saltaba el avance del iterador y el índice crecía sin límite.
+- [x] Verificado: escaneo completo de C:, D: y E: (`complete=1`), `config\disk_scan.sqlite` generado y segunda ejecución cargando caché sin reescanear.
+- [x] El resumen de finalización ya no usa un popup: se muestra en la ventana principal y se limpia al escribir una nueva búsqueda o iniciar otro escaneo.
+- [x] Eliminado el texto secundario debajo de cada resultado (`Detectados`, editor, tipo).
+- [x] La ruta de cada resultado se muestra en una segunda línea con fuente a 11 pt.
+
 [01-01-2027] Mejora (build .36):
 - [x] Caché de ejecutables con tamaño y fecha de última escritura. `Ctrl+R` hace un escaneo incremental: recorre las carpetas, compara cada ejecutable y clasifica nuevos, modificados y sin cambios.
 - [x] La alerta final y el diag muestran archivos vistos, nuevos, modificados y sin cambios. Si el escaneo no termina completo, no reemplaza ni guarda la caché.
@@ -71,10 +78,7 @@
 - [x] La ventana puede ser movible, o es muy complicado?
 - [x] Podría incluirse un ícono en el rincón derecho inferior con un signo de pregunta al cual su uno se posa sobre él con el mouse se muestre una pequeña ventana de ayuda con los parámetros y combinaciones de teclas, a hodo de ayuda? El estilo, debería ser del mismo tipo de la ventana principal, con el mismo nivel de opacidad.
 - [x] Debe guardar la última posición de la ventana. Las coordenadas deben guardarse en el archivo settings.txt.
-- [x] Al hacer click en el cuadro de búsqueda, antes de comenzar a escribir una nueva búsqueda, debería limpiarse lo escrito anteriormente. Por ejemplo: Antes había buscado "note" al hacer click y comenzar a escribir visual ahora queda así "notevisual", así que debería borrarse "note" antes de comenzar a escribir "visual" y mostrarse un cursor indicando donde se escribe. Implementado en build .25.
+- [x] Al hacer click en el cuadro de búsqueda, antes de comenzar a escribir una nueva búsqueda, debería limpiarse lo escrito anteriormente. Por ejemplo: Antes había buscado "note" al hacer click y comenzar a escribir visual ahora queda así "notevisual", así que debería borrarse "note" antes de escribir "visual" y mostrarse un cursor indicando donde se escribe. Implementado en build .25.
 - [x] Puedes mostrar junto al mensaje "Buscando ejecutables... " el directorio que se está escaneando, para tener una idea de cuanto falta para que acabe la búsqueda? Si no es posible, mientras esté activa labúsqueda, puedes mostrar algún indicador en movimiento? Implementado en build .27: mientras escanea, el pie muestra puntos animados.
 - [x] Luego de terminado el indexado, puedes poner una alerta de finalización del proceso con la cantidad de archivos indexados.
 - [x] Junto al mensaje "Buscando ejecutables...  en lugar de los puntos en movimiento, puedes mostrar la cantidad de archivos indexados, ya que con ver crecer el número el usuario sabrá que el proceso esta en curso.
-
-
-

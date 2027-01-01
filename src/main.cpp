@@ -28,7 +28,7 @@
 namespace fs = std::filesystem;
 
 const wchar_t kWindowClass[] = L"CFGBarWindow";
-wchar_t kBuild[] = L"2027-01-01.36";
+wchar_t kBuild[] = L"2027-01-01.37";
 
 namespace {
 
@@ -66,6 +66,7 @@ IDWriteTextFormat* g_searchFormat = nullptr;
 IDWriteTextFormat* g_textFormat = nullptr;
 IDWriteTextFormat* g_smallFormat = nullptr;
 IDWriteTextFormat* g_smallRightFormat = nullptr;
+IDWriteTextFormat* g_pathFormat = nullptr;
 
 ID2D1SolidColorBrush* g_panelBrush = nullptr;
 ID2D1SolidColorBrush* g_searchBrush = nullptr;
@@ -87,6 +88,8 @@ size_t g_selected = 0;
 int g_hover = -1;
 bool g_autostart = false;
 std::wstring g_status;
+bool g_scanSummaryActive = false;
+std::vector<std::wstring> g_scanSummaryLines;
 bool g_searchFocus = false;
 int g_windowX = 0;
 int g_windowY = 0;
@@ -256,15 +259,20 @@ int maxRowsForScreen() {
 
 int desiredWindowHeight() {
     const std::wstring trimmed = trim(g_query);
-    if (trimmed.empty() && !g_calculator) return kSearchOnlyHeight;
+    const bool summaryOnly = g_scanSummaryActive && trimmed.empty() && !g_calculator;
+    if (trimmed.empty() && !g_calculator && !summaryOnly) return kSearchOnlyHeight;
 
-    int rows = 0;
-    if (g_calculator) rows = 1;
-    else rows = static_cast<int>(std::min<size_t>(g_results.size(), maxRowsForScreen()));
+    int height = 0;
+    if (summaryOnly) {
+        height = kResultsTop + static_cast<int>(g_scanSummaryLines.size()) * 24 + kFooterHeight + 24;
+    } else if (g_calculator) {
+        height = kResultsTop + kRowHeight + kFooterHeight + 24;
+    } else {
+        const int rows = static_cast<int>(std::min<size_t>(g_results.size(), maxRowsForScreen()));
+        if (rows == 0) return kResultsTop + kRowHeight + kFooterHeight + 24;
+        height = kResultsTop + rows * kRowHeight + kFooterHeight + 24;
+    }
 
-    if (rows == 0) return kResultsTop + kRowHeight + kFooterHeight + 24;
-
-    int height = kResultsTop + rows * kRowHeight + kFooterHeight + 24;
     const int maxHeight = GetSystemMetrics(SM_CYSCREEN) - 80;
     if (height > maxHeight) height = std::max(kSearchOnlyHeight, maxHeight);
     return height;
@@ -573,6 +581,8 @@ void startDiskScan() {
 
     g_scanCancel.store(false);
     g_scanRunning.store(true);
+    g_scanSummaryActive = false;
+    g_scanSummaryLines.clear();
     g_indexedCount.store(0);
     g_newApps.store(0);
     g_changedApps.store(0);
@@ -650,23 +660,21 @@ void handleScanDone(std::vector<AppEntry>* results) {
                 diagLog(L"scan cache save failed");
             }
             rebuildApps();
-            updateStatus(L"Aplicaciones: " + std::to_wstring(g_apps.size()) +
-                         L" (" + std::to_wstring(g_diskApps.size()) + L" ejecutables)");
+            g_scanSummaryActive = true;
+            g_scanSummaryLines = {
+                L"Indexación completada",
+                L"",
+                L"Archivos vistos: " + std::to_wstring(g_indexedCount.load()),
+                L"Nuevos: " + std::to_wstring(g_newApps.load()),
+                L"Modificados: " + std::to_wstring(g_changedApps.load()),
+                L"Sin cambios: " + std::to_wstring(g_unchangedApps.load()),
+                L"Ejecutables: " + std::to_wstring(g_diskApps.size()),
+                L"Aplicaciones: " + std::to_wstring(g_apps.size())
+            };
+            updateStatus(L"");
             diagLog(L"scan applied apps=" + std::to_wstring(g_apps.size()) +
                     L" disk=" + std::to_wstring(g_diskApps.size()));
-            const std::wstring message = L"Indexación completada.\n\n"
-                                         L"Archivos vistos: " +
-                                         std::to_wstring(g_indexedCount.load()) +
-                                         L"\nNuevos: " +
-                                         std::to_wstring(g_newApps.load()) +
-                                         L"\nModificados: " +
-                                         std::to_wstring(g_changedApps.load()) +
-                                         L"\nSin cambios: " +
-                                         std::to_wstring(g_unchangedApps.load()) +
-                                         L"\nEjecutables: " + std::to_wstring(g_diskApps.size()) +
-                                         L"\nAplicaciones: " + std::to_wstring(g_apps.size());
-            MessageBoxW(g_hwnd, message.c_str(), L"Indexación completada",
-                        MB_OK | MB_ICONINFORMATION);
+            refreshResults();
         }
         g_scanRunning.store(false);
     } catch (const std::exception& error) {
@@ -725,6 +733,7 @@ void createTextFormats() {
     createTextFormat(g_dwrite, 15.0f, &g_textFormat);
     createTextFormat(g_dwrite, 11.0f, &g_smallFormat);
     createTextFormat(g_dwrite, 11.0f, &g_smallRightFormat);
+    createTextFormat(g_dwrite, 11.0f, &g_pathFormat);
     if (g_searchFormat) g_searchFormat->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
     if (g_textFormat) g_textFormat->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
     if (g_smallFormat) g_smallFormat->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_LEADING);
@@ -858,7 +867,7 @@ void drawUI() {
     D2D1_SIZE_F size = g_rt->GetSize();
     const FLOAT width = size.width;
     const FLOAT height = size.height;
-    const bool showResultsArea = !trim(g_query).empty() || g_calculator;
+    const bool showResultsArea = !trim(g_query).empty() || g_calculator || g_scanSummaryActive;
 
     g_rt->Clear(D2D1::ColorF(0.0f, 0.0f, 0.0f, 1.0f));
 
@@ -925,7 +934,18 @@ void drawUI() {
         drawText(g_rt, g_smallFormat, meta, metaRect, g_mutedBrush);
     }
 
-    if (showResultsArea && g_results.empty() && !g_calculator) {
+    const bool summaryOnly = g_scanSummaryActive && trim(g_query).empty() && !g_calculator;
+    if (summaryOnly) {
+        float y = kResultsTop + 8.0f;
+        for (const auto& line : g_scanSummaryLines) {
+            if (!line.empty()) {
+                drawText(g_rt, g_textFormat, line,
+                         D2D1_RECT_F{24.0f, y, width - 48.0f, y + 22.0f},
+                         g_textBrush);
+            }
+            y += 24.0f;
+        }
+    } else if (showResultsArea && g_results.empty() && !g_calculator) {
         drawText(g_rt, g_textFormat, L"Sin resultados",
                  D2D1_RECT_F{24.0f, kResultsTop + 8.0f, width - 48.0f, kResultsTop + 42.0f},
                  g_mutedBrush);
@@ -957,13 +977,12 @@ void drawUI() {
         drawText(g_rt, g_textFormat, initial, initialRect, g_accentBrush);
 
         const D2D1_RECT_F titleRect{rowRect.left + 48.0f, rowRect.top + 2.0f, rowRect.right - 92.0f, rowRect.top + 20.0f};
-        drawText(g_rt, g_textFormat, scannedTitle(*app), titleRect, g_textBrush);
-
-        std::wstring meta = app->group;
-        if (!app->publisher.empty()) meta += L" · " + app->publisher;
-        if (meta.empty()) meta = app->kind;
-        const D2D1_RECT_F metaRect{rowRect.left + 48.0f, rowRect.top + 20.0f, rowRect.right - 92.0f, rowRect.top + 36.0f};
-        drawText(g_rt, g_smallFormat, meta, metaRect, g_mutedBrush);
+        drawText(g_rt, g_textFormat, app->name, titleRect, g_textBrush);
+        if (!app->path.empty()) {
+            const D2D1_RECT_F pathRect{rowRect.left + 48.0f, rowRect.top + 20.0f,
+                                       rowRect.right - 92.0f, rowRect.top + 36.0f};
+            drawText(g_rt, g_pathFormat, app->path, pathRect, g_mutedBrush);
+        }
 
         if (app->admin) {
             const float badgeX = rowRect.right - 72.0f;
@@ -1294,7 +1313,11 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
                     return 0;
             }
         case WM_CHAR:
-            if (wParam == VK_BACK) {
+                if (g_scanSummaryActive) {
+                    g_scanSummaryActive = false;
+                    g_scanSummaryLines.clear();
+                }
+                if (wParam == VK_BACK) {
                 if (!g_query.empty()) {
                     g_query.pop_back();
                     refreshResults();
@@ -1364,10 +1387,14 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
             }
 
             if (point.y >= 8 && point.y < kResultsTop) {
-                if (!g_query.empty()) {
-                    g_query.clear();
-                    refreshResults();
-                }
+                        if (g_scanSummaryActive) {
+                            g_scanSummaryActive = false;
+                            g_scanSummaryLines.clear();
+                        }
+                        if (!g_query.empty()) {
+                            g_query.clear();
+                            refreshResults();
+                        }
                 g_searchFocus = true;
                 SetFocus(hwnd);
                 return 0;
@@ -1471,6 +1498,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
             if (g_textFormat) g_textFormat->Release();
             if (g_smallFormat) g_smallFormat->Release();
     if (g_smallRightFormat) g_smallRightFormat->Release();
+    if (g_pathFormat) g_pathFormat->Release();
             if (g_panelBrush) g_panelBrush->Release();
             if (g_searchBrush) g_searchBrush->Release();
             if (g_selectedBrush) g_selectedBrush->Release();
