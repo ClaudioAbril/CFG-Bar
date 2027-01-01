@@ -302,12 +302,23 @@ bool shouldSkipDirectory(const fs::path& path) {
 } // namespace
 
 struct DirectoryTracker {
-    std::set<fs::path> paths;
+    std::set<fs::path> canonicalPaths;
+    std::set<fs::path> lexicalPaths;
     std::mutex mutex;
 
     bool mark(const fs::path& path) {
         std::lock_guard<std::mutex> lock(mutex);
-        return paths.insert(path).second;
+        const fs::path lexical = fs::absolute(path).lexically_normal();
+        if (!lexicalPaths.insert(lexical).second) return false;
+
+        std::error_code canonicalError;
+        const fs::path canonical = fs::weakly_canonical(path, canonicalError);
+        const fs::path key = canonicalError ? lexical : canonical;
+        if (!canonicalPaths.insert(key).second) {
+            lexicalPaths.erase(lexical);
+            return false;
+        }
+        return true;
     }
 };
 
@@ -324,10 +335,7 @@ void scanDirectory(const fs::path& directory, std::vector<AppEntry>& apps,
         const fs::path current = pending.back();
         pending.pop_back();
 
-        std::error_code canonicalError;
-        const fs::path canonical = fs::weakly_canonical(current, canonicalError);
-        const fs::path key = canonicalError ? fs::absolute(current).lexically_normal() : canonical;
-        if (!tracker->mark(key)) continue;
+        if (!tracker->mark(current)) continue;
 
         std::error_code error;
         fs::directory_iterator it(current, fs::directory_options::skip_permission_denied, error);

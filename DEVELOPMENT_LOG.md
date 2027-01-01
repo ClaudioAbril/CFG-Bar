@@ -22,6 +22,9 @@
 [31-12-2026 23:40] Mejora (build .34):
 - [x] Añadido seguimiento global de carpetas canónicas: no se escanea dos veces la misma ruta entre tareas/hilos, además de ignorar reparse points.
 
+[31-12-2026 00:20] Mejora (build .35):
+- [x] El seguimiento ahora marca también la ruta léxica; así un bucle por un symlink/junction no canónico no deja crecer el contador.
+
 [31-12-2026 20:50] Mejora (build .30):
 - [x] Refuerzo de la caché: si la lectura de `apps` termina en error, se descarta la caché y se escanea de nuevo.
 
