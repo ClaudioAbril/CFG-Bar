@@ -16,6 +16,9 @@
 - [x] El contador ahora cuenta todos los archivos procesados, no solo ejecutables; así no se queda plano mientras se recorren carpetas sin executables.
 - [x] La alerta final muestra archivos indexados, ejecutables y aplicaciones.
 
+[31-12-2026 23:10] Mejora (build .33):
+- [x] Corregido el escaneo que repetía carpetas por junctions/symlinks: ahora se ignoran los reparse points, así el contador no crece sin límite.
+
 [31-12-2026 20:50] Mejora (build .30):
 - [x] Refuerzo de la caché: si la lectura de `apps` termina en error, se descarta la caché y se escanea de nuevo.
 

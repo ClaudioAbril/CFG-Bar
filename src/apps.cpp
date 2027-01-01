@@ -264,6 +264,12 @@ bool isExecutableFile(const fs::path& path, const std::wstring& extension) {
     return true;
 }
 
+bool isReparsePoint(const fs::path& path) {
+    const DWORD attributes = GetFileAttributesW(path.c_str());
+    return attributes != INVALID_FILE_ATTRIBUTES &&
+           (attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+}
+
 bool shouldSkipDirectory(const fs::path& path) {
     static const wchar_t* skippedNames[] = {
         L"$Recycle.Bin", L"System Volume Information", L"Config.Msi", L"Recovery",
@@ -314,7 +320,9 @@ void scanDirectory(const fs::path& directory, std::vector<AppEntry>& apps,
             const fs::path path = it->path();
             std::error_code typeError;
             if (it->is_directory(typeError)) {
-                if (recursive && !shouldSkipDirectory(path)) pending.push_back(path);
+                if (recursive && !shouldSkipDirectory(path) && !isReparsePoint(path)) {
+                    pending.push_back(path);
+                }
             } else if (it->is_regular_file(typeError)) {
                 indexed.fetch_add(1, std::memory_order_relaxed);
                 if (hasExecutableExtension(path)) {
@@ -372,7 +380,8 @@ std::vector<AppEntry> discoverExecutables(std::atomic<unsigned long long>& index
             const fs::directory_iterator end;
             while (it != end) {
                 std::error_code typeError;
-                if (it->is_directory(typeError) && !shouldSkipDirectory(it->path())) {
+                if (it->is_directory(typeError) && !shouldSkipDirectory(it->path()) &&
+                    !isReparsePoint(it->path())) {
                     tasks.push_back({it->path(), true});
                 }
                 it.increment(error);

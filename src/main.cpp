@@ -28,7 +28,7 @@
 namespace fs = std::filesystem;
 
 const wchar_t kWindowClass[] = L"CFGBarWindow";
-wchar_t kBuild[] = L"2026-12-31.32";
+wchar_t kBuild[] = L"2026-12-31.33";
 
 namespace {
 
