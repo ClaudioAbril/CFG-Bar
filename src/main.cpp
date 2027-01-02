@@ -819,7 +819,7 @@ bool pointInHelpClose(int x, int y, const D2D1_RECT_F& panel) {
 
 bool pointInHelpOpacitySlider(int x, int y, const D2D1_RECT_F& panel) {
     const float left = panel.left + 20.0f;
-    const float top = panel.top + 170.0f;
+    const float top = panel.top + 187.0f;
     const float width = 240.0f;
     const float height = 6.0f;
     return x >= left - 4.0f && x <= left + width + 4.0f &&
@@ -828,9 +828,9 @@ bool pointInHelpOpacitySlider(int x, int y, const D2D1_RECT_F& panel) {
 
 bool pointInHelpAutostart(int x, int y, const D2D1_RECT_F& panel) {
     const float left = panel.left + 12.0f;
-    const float top = panel.top + 200.0f;
+    const float top = panel.top + 217.0f;
     const float right = panel.right - 12.0f;
-    const float bottom = panel.top + 226.0f;
+    const float bottom = panel.top + 243.0f;
     return x >= left && x <= right && y >= top && y <= bottom;
 }
 
@@ -1065,8 +1065,10 @@ void drawUI() {
                  D2D1_RECT_F{textLeft, lineY + 4 * lineH, textRight, lineY + 5 * lineH}, g_mutedBrush);
         drawText(g_rt, g_smallFormat, L"Arrastrar bordes: mover",
                  D2D1_RECT_F{textLeft, lineY + 5 * lineH, textRight, lineY + 6 * lineH}, g_mutedBrush);
+        drawText(g_rt, g_smallFormat, L"+fórmula: calculadora · ej. +(28+4) * 8",
+                 D2D1_RECT_F{textLeft, lineY + 6 * lineH, textRight, lineY + 7 * lineH}, g_mutedBrush);
 
-        const float opacityLabelY = panel.top + 150.0f;
+        const float opacityLabelY = panel.top + 167.0f;
         drawText(g_rt, g_textFormat, L"Opacidad",
                  D2D1_RECT_F{textLeft, opacityLabelY, textLeft + 160.0f, opacityLabelY + 22.0f},
                  g_textBrush);
@@ -1076,7 +1078,7 @@ void drawUI() {
                  g_accentBrush);
 
         const float trackX = panel.left + 20.0f;
-        const float trackY = panel.top + 170.0f;
+        const float trackY = panel.top + 187.0f;
         const float trackWidth = 240.0f;
         const float trackHeight = 6.0f;
         g_rt->FillRectangle(D2D1::RectF(trackX, trackY, trackX + trackWidth,
@@ -1093,7 +1095,7 @@ void drawUI() {
                           g_accentBrush);
 
         const float boxX = panel.left + 20.0f;
-        const float boxY = panel.top + 205.0f;
+        const float boxY = panel.top + 222.0f;
         const float boxSize = 18.0f;
         if (g_autostart) {
             g_rt->FillRectangle(D2D1::RectF(boxX, boxY, boxX + boxSize, boxY + boxSize), g_accentBrush);
@@ -1107,7 +1109,7 @@ void drawUI() {
                  g_mutedBrush);
 
         drawText(g_rt, g_smallFormat, L"Clic fuera para cerrar",
-                 D2D1_RECT_F{textLeft, panel.top + 250.0f, textRight, panel.top + 272.0f},
+                 D2D1_RECT_F{textLeft, panel.top + 267.0f, textRight, panel.top + 289.0f},
                  g_mutedBrush);
     }
 
