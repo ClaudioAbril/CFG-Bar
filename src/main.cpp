@@ -41,6 +41,7 @@ constexpr int kMaxRows = 12;
 constexpr int kMaxBlur = 40;
 constexpr int kBlurControlWidth = 300;
 constexpr int kBlurControlHeight = 48;
+constexpr int kHelpMinHeight = 386; // kResultsTop + 310: panel below the search box
 
 #ifndef DWMWA_SYSTEMBACKDROP_TYPE
 #define DWMWA_SYSTEMBACKDROP_TYPE 38
@@ -262,18 +263,25 @@ int maxRowsForScreen() {
 int desiredWindowHeight() {
     const std::wstring trimmed = trim(g_query);
     const bool summaryOnly = g_scanSummaryActive && trimmed.empty() && !g_calculator;
-    if (trimmed.empty() && !g_calculator && !summaryOnly) return kSearchOnlyHeight;
-
     int height = 0;
-    if (summaryOnly) {
+    if (trimmed.empty() && !g_calculator && !summaryOnly) {
+        height = kSearchOnlyHeight;
+    } else if (summaryOnly) {
         height = kResultsTop + static_cast<int>(g_scanSummaryLines.size()) * 24 + kFooterHeight + 24;
     } else if (g_calculator) {
         height = kResultsTop + kRowHeight + kFooterHeight + 24;
     } else {
         const int rows = static_cast<int>(std::min<size_t>(g_results.size(), maxRowsForScreen()));
-        if (rows == 0) return kResultsTop + kRowHeight + kFooterHeight + 24;
-        height = kResultsTop + rows * kRowHeight + kFooterHeight + 24;
+        if (rows == 0) {
+            height = kResultsTop + kRowHeight + kFooterHeight + 24;
+        } else {
+            height = kResultsTop + rows * kRowHeight + kFooterHeight + 24;
+        }
     }
+
+    // The help panel is anchored at height - 310; keep the window tall
+    // enough for it to fit fully below the search box.
+    if (g_helpOpen) height = std::max(height, kHelpMinHeight);
 
     const int maxHeight = GetSystemMetrics(SM_CYSCREEN) - 80;
     if (height > maxHeight) height = std::max(kSearchOnlyHeight, maxHeight);
@@ -1315,6 +1323,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
                 case VK_ESCAPE:
                     if (g_helpOpen) {
                         g_helpOpen = false;
+                        resizeForContent();
                         InvalidateRect(g_hwnd, nullptr, FALSE);
                         return 0;
                     }
@@ -1367,6 +1376,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
                                       point.y >= iconY - 4.0f && point.y <= iconY + iconSize + 4.0f;
             if (overHelpIcon && !g_helpOpen) {
                 g_helpOpen = true;
+                resizeForContent();
                 InvalidateRect(hwnd, nullptr, FALSE);
             }
             const int maxRows = std::max(1, (static_cast<int>(client.bottom) - kResultsTop - kFooterHeight) / kRowHeight);
@@ -1391,6 +1401,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
                 const D2D1_RECT_F panel = helpPanelRect(client.right, client.bottom);
                 if (pointInHelpClose(point.x, point.y, panel)) {
                     g_helpOpen = false;
+                    resizeForContent();
                     InvalidateRect(hwnd, nullptr, FALSE);
                     return 0;
                 }
@@ -1404,6 +1415,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
                     return 0;
                 }
                 g_helpOpen = false;
+                resizeForContent();
                 InvalidateRect(hwnd, nullptr, FALSE);
                 return 0;
             }
@@ -1429,6 +1441,7 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
                 point.y >= iconY - 4.0f && point.y <= iconY + iconSize + 4.0f) {
                 g_searchFocus = false;
                 g_helpOpen = true;
+                resizeForContent();
                 InvalidateRect(hwnd, nullptr, FALSE);
                 return 0;
             }
