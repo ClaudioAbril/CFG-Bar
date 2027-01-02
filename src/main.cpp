@@ -9,6 +9,7 @@
 
 #include <atomic>
 #include <algorithm>
+#include <chrono>
 #include <cwchar>
 #include <exception>
 #include <filesystem>
@@ -68,7 +69,6 @@ IDWriteTextFormat* g_smallFormat = nullptr;
 IDWriteTextFormat* g_smallRightFormat = nullptr;
 IDWriteTextFormat* g_pathFormat = nullptr;
 
-ID2D1SolidColorBrush* g_panelBrush = nullptr;
 ID2D1SolidColorBrush* g_searchBrush = nullptr;
 ID2D1SolidColorBrush* g_selectedBrush = nullptr;
 ID2D1SolidColorBrush* g_accentBrush = nullptr;
@@ -94,6 +94,7 @@ bool g_searchFocus = false;
 int g_windowX = 0;
 int g_windowY = 0;
 bool g_windowPositionValid = false;
+bool g_positionDirty = false;
 
 bool g_shouldQuit = false;
 bool g_useAcrylic = false;
@@ -106,6 +107,7 @@ void applyWindowBackdrop(HWND, bool);
 constexpr UINT kScanDoneMessage = WM_APP + 1;
 constexpr UINT kScanErrorMessage = WM_APP + 2;
 constexpr UINT kScanTimer = WM_APP + 3;
+constexpr UINT kSavePositionTimer = WM_APP + 4;
 std::vector<AppEntry> g_diskApps;
 std::atomic<bool> g_scanRunning{false};
 std::atomic<bool> g_scanCancel{false};
@@ -291,6 +293,9 @@ void resizeForContent() {
     const int screenBottom = GetSystemMetrics(0) + GetSystemMetrics(SM_CYSCREEN);
     if (y + height > screenBottom) y = std::max(0, screenBottom - height);
     if (y < 0) y = 0;
+    // Skip SetWindowPos when nothing changed: it would fire WM_SIZE and
+    // force a render-target resize on every keystroke.
+    if (height == rc.bottom - rc.top && y == rc.top && x == rc.left) return;
     const BOOL moved = SetWindowPos(g_hwnd, HWND_TOPMOST, x, y, width, height,
                                  SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW);
     RECT after{};
@@ -314,7 +319,13 @@ void refreshResults() {
         }
     } else {
         g_calculatorError.clear();
+        auto t0 = std::chrono::steady_clock::now();
         g_results = searchApps(g_query, g_apps);
+        const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                            std::chrono::steady_clock::now() - t0)
+                            .count();
+        diagLog(L"searchApps ms=" + std::to_wstring(ms) +
+                L" results=" + std::to_wstring(g_results.size()));
         if (trimmed.find(L"whatsapp") != std::wstring::npos) {
             for (const auto* app : g_results) {
                 diagLog(L"result name=" + app->name + L" target=" + app->target +
@@ -564,8 +575,15 @@ void adjustBlur(int delta) {
 }
 
 void rebuildApps() {
+    auto t0 = std::chrono::steady_clock::now();
     g_apps = discoverApps();
+    const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                        std::chrono::steady_clock::now() - t0)
+                        .count();
+    diagLog(L"discoverApps ms=" + std::to_wstring(ms));
     mergeApps(g_apps, g_diskApps);
+    for (auto& app : g_apps) prepareSearchIndex(app);
+    for (auto& app : g_diskApps) prepareSearchIndex(app);
     refreshResults();
 }
 
@@ -595,7 +613,7 @@ void startDiskScan() {
         try {
             bool complete = false;
             auto results = discoverExecutables(g_indexedCount, g_diskApps, g_newApps,
-                                              g_changedApps, g_unchangedApps, complete);
+                                              g_changedApps, g_unchangedApps, complete, &g_scanCancel);
             diagLog(L"scan done apps=" + std::to_wstring(results.size()) +
                     L" complete=" + (complete ? L"1" : L"0") +
                     L" new=" + std::to_wstring(g_newApps.load()) +
@@ -656,7 +674,14 @@ void handleScanDone(std::vector<AppEntry>* results) {
             g_diskApps = std::move(*results);
             delete results;
             KillTimer(g_hwnd, kScanTimer);
-            if (!saveDiskCache(diskCachePath(), g_diskApps)) {
+            auto t0 = std::chrono::steady_clock::now();
+            const bool saved = saveDiskCache(diskCachePath(), g_diskApps);
+            const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                std::chrono::steady_clock::now() - t0)
+                                .count();
+            diagLog(L"saveDiskCache ms=" + std::to_wstring(ms) +
+                    L" ok=" + std::to_wstring(saved ? 1 : 0));
+            if (!saved) {
                 diagLog(L"scan cache save failed");
             }
             rebuildApps();
@@ -745,7 +770,6 @@ void ensureBrushes() {
     auto make = [&](ID2D1SolidColorBrush** out, D2D1::ColorF color) {
         if (*out == nullptr) g_rt->CreateSolidColorBrush(color, out);
     };
-    make(&g_panelBrush, D2D1::ColorF(0.055f, 0.075f, 0.12f, 0.0f));
     make(&g_searchBrush, D2D1::ColorF(0.10f, 0.12f, 0.17f, 0.0f));
     make(&g_selectedBrush, D2D1::ColorF(0.35f, 0.62f, 1.0f, 0.30f));
     make(&g_accentBrush, D2D1::ColorF(0.42f, 0.72f, 1.0f, 1.0f));
@@ -755,11 +779,6 @@ void ensureBrushes() {
     make(&g_borderBrush, D2D1::ColorF(1.0f, 1.0f, 1.0f, 0.18f));
     make(&g_d2dBgBrush, D2D1::ColorF(0.055f, 0.075f, 0.12f, 0.0f));
     make(&g_helpBrush, D2D1::ColorF(0.045f, 0.06f, 0.10f, 0.94f));
-}
-
-std::wstring scannedTitle(const AppEntry& app) {
-    if (app.path.empty()) return app.name;
-    return app.name + L" (" + app.path + L")";
 }
 
 void drawText(ID2D1HwndRenderTarget* rt, IDWriteTextFormat* format,
@@ -861,6 +880,43 @@ void applyBlurRadius(HWND hwnd) {
     diagLog(std::wstring(L"opacity=") + std::to_wstring(g_blurRadius));
 }
 
+void drawResultRow(const AppEntry* app, int index, float width) {
+    const float y = kResultsTop + index * kRowHeight;
+    const D2D1_RECT_F rowRect{10.0f, y, width - 10.0f, y + kRowHeight - 7.0f};
+
+    if (static_cast<size_t>(index) == g_selected) {
+        fillRounded(g_rt, rowRect.left, rowRect.top, rowRect.right - rowRect.left,
+                    rowRect.bottom - rowRect.top, 10.0f, g_selectedBrush);
+    } else if (index == g_hover) {
+        fillRounded(g_rt, rowRect.left, rowRect.top, rowRect.right - rowRect.left,
+                    rowRect.bottom - rowRect.top, 10.0f, g_searchBrush);
+    }
+
+    const float iconX = rowRect.left + 10.0f;
+    const float iconY = rowRect.top + 6.0f;
+    fillRounded(g_rt, iconX, iconY, 28.0f, 28.0f, 8.0f, g_searchBrush);
+    const std::wstring initial = app->name.empty() ? L"?" : std::wstring(1, app->name[0]);
+    const D2D1_RECT_F initialRect{iconX, iconY - 1.0f, iconX + 28.0f, iconY + 29.0f};
+    drawText(g_rt, g_textFormat, initial, initialRect, g_accentBrush);
+
+    const D2D1_RECT_F titleRect{rowRect.left + 48.0f, rowRect.top + 2.0f, rowRect.right - 92.0f, rowRect.top + 20.0f};
+    drawText(g_rt, g_textFormat, app->name, titleRect, g_textBrush);
+    if (!app->path.empty()) {
+        const D2D1_RECT_F pathRect{rowRect.left + 48.0f, rowRect.top + 20.0f,
+                                   rowRect.right - 92.0f, rowRect.top + 36.0f};
+        drawText(g_rt, g_pathFormat, app->path, pathRect, g_mutedBrush);
+    }
+
+    if (app->admin) {
+        const float badgeX = rowRect.right - 72.0f;
+        const float badgeY = rowRect.top + 9.0f;
+        fillRounded(g_rt, badgeX, badgeY, 62.0f, 20.0f, 10.0f, g_badgeBrush);
+        drawText(g_rt, g_smallFormat, L"Admin",
+                 D2D1_RECT_F{badgeX + 8.0f, badgeY - 1.0f, badgeX + 62.0f, badgeY + 20.0f},
+                 g_accentBrush);
+    }
+}
+
 void drawUI() {
     if (g_rt == nullptr) return;
 
@@ -957,41 +1013,7 @@ void drawUI() {
                                                 : maxRows);
 
     for (int index = 0; index < rowCount; ++index) {
-        const auto* app = g_results[static_cast<size_t>(index)];
-        const float y = kResultsTop + index * kRowHeight;
-        const D2D1_RECT_F rowRect{10.0f, y, width - 10.0f, y + kRowHeight - 7.0f};
-
-        if (static_cast<size_t>(index) == g_selected) {
-            fillRounded(g_rt, rowRect.left, rowRect.top, rowRect.right - rowRect.left,
-                        rowRect.bottom - rowRect.top, 10.0f, g_selectedBrush);
-        } else if (index == g_hover) {
-            fillRounded(g_rt, rowRect.left, rowRect.top, rowRect.right - rowRect.left,
-                        rowRect.bottom - rowRect.top, 10.0f, g_searchBrush);
-        }
-
-        const float iconX = rowRect.left + 10.0f;
-        const float iconY = rowRect.top + 6.0f;
-        fillRounded(g_rt, iconX, iconY, 28.0f, 28.0f, 8.0f, g_searchBrush);
-        const std::wstring initial = app->name.empty() ? L"?" : std::wstring(1, app->name[0]);
-        const D2D1_RECT_F initialRect{iconX, iconY - 1.0f, iconX + 28.0f, iconY + 29.0f};
-        drawText(g_rt, g_textFormat, initial, initialRect, g_accentBrush);
-
-        const D2D1_RECT_F titleRect{rowRect.left + 48.0f, rowRect.top + 2.0f, rowRect.right - 92.0f, rowRect.top + 20.0f};
-        drawText(g_rt, g_textFormat, app->name, titleRect, g_textBrush);
-        if (!app->path.empty()) {
-            const D2D1_RECT_F pathRect{rowRect.left + 48.0f, rowRect.top + 20.0f,
-                                       rowRect.right - 92.0f, rowRect.top + 36.0f};
-            drawText(g_rt, g_pathFormat, app->path, pathRect, g_mutedBrush);
-        }
-
-        if (app->admin) {
-            const float badgeX = rowRect.right - 72.0f;
-            const float badgeY = rowRect.top + 9.0f;
-            fillRounded(g_rt, badgeX, badgeY, 62.0f, 20.0f, 10.0f, g_badgeBrush);
-            drawText(g_rt, g_smallFormat, L"Admin",
-                     D2D1_RECT_F{badgeX + 8.0f, badgeY - 1.0f, badgeX + 62.0f, badgeY + 20.0f},
-                     g_accentBrush);
-        }
+        drawResultRow(g_results[static_cast<size_t>(index)], index, width);
     }
 
     if (showResultsArea) {
@@ -1229,7 +1251,8 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
             g_windowX = rc.left;
             g_windowY = rc.top;
             g_windowPositionValid = true;
-            saveWindowPosition();
+            g_positionDirty = true;
+            SetTimer(hwnd, kSavePositionTimer, 300, nullptr);
             return 0;
         }
         case WM_SIZE: {
@@ -1239,12 +1262,9 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
             return 0;
         }
         case WM_ERASEBKGND: {
-            PAINTSTRUCT paint;
-            HDC hdc = BeginPaint(hwnd, &paint);
             RECT client;
             GetClientRect(hwnd, &client);
-            FillRect(hdc, &client, g_bgBrush);
-            EndPaint(hwnd, &paint);
+            FillRect(reinterpret_cast<HDC>(wParam), &client, g_bgBrush);
             return 1;
         }
         case WM_KEYDOWN:
@@ -1451,6 +1471,13 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
                 KillTimer(hwnd, kHideTimer);
                 hideWindow();
             }
+            if (wParam == kSavePositionTimer) {
+                KillTimer(hwnd, kSavePositionTimer);
+                if (g_positionDirty) {
+                    g_positionDirty = false;
+                    saveWindowPosition();
+                }
+            }
             return 0;
         }
         case WM_HOTKEY:
@@ -1483,6 +1510,10 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
             return 0;
         case WM_DESTROY:
             diagLog(L"WM_DESTROY");
+            if (g_positionDirty) {
+                g_positionDirty = false;
+                saveWindowPosition();
+            }
             if (g_bgBrush != nullptr) {
                 DeleteObject(g_bgBrush);
                 g_bgBrush = nullptr;
@@ -1499,7 +1530,6 @@ LRESULT CALLBACK WndProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam) 
             if (g_smallFormat) g_smallFormat->Release();
     if (g_smallRightFormat) g_smallRightFormat->Release();
     if (g_pathFormat) g_pathFormat->Release();
-            if (g_panelBrush) g_panelBrush->Release();
             if (g_searchBrush) g_searchBrush->Release();
             if (g_selectedBrush) g_selectedBrush->Release();
             if (g_accentBrush) g_accentBrush->Release();

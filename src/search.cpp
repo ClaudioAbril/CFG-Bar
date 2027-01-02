@@ -39,21 +39,16 @@ int fuzzyScore(const std::wstring& query, const std::wstring& text) {
     return -1;
 }
 
-int score(const AppEntry& app, const std::wstring& query) {
-    const auto q = normalize(query);
-    if (q.empty()) {
-        if (app.pinned) return 100;
-        if (app.recent) return 50;
-        return 0;
-    }
-
-    const auto name = normalize(app.name);
-    const auto publisher = normalize(app.publisher);
-    const auto target = normalize(app.target + L" " + app.command);
+void buildSearchFields(const AppEntry& app, std::wstring& name, std::wstring& haystack) {
+    name = normalize(app.name);
     std::wstring aliases;
     for (const auto& alias : app.aliases) aliases += normalize(alias) + L" ";
+    haystack = name + L" " + normalize(app.publisher) + L" " +
+               normalize(app.target + L" " + app.command) + L" " + aliases;
+}
 
-    const auto haystack = name + L" " + publisher + L" " + target + L" " + aliases;
+int scoreWithFields(const AppEntry& app, const std::wstring& q,
+                    const std::wstring& name, const std::wstring& haystack) {
     int value = -1;
 
     if (name == q) value = 1000;
@@ -69,22 +64,64 @@ int score(const AppEntry& app, const std::wstring& query) {
     return value;
 }
 
+struct Scored {
+    const AppEntry* app;
+    int value;
+};
+
+void collectScored(const std::wstring& q, const std::vector<AppEntry>& apps,
+                   std::vector<Scored>& out) {
+    if (q.empty()) {
+        for (const auto& app : apps) {
+            out.push_back({&app, app.pinned ? 100 : (app.recent ? 50 : 0)});
+        }
+        return;
+    }
+    for (const auto& app : apps) {
+        std::wstring name;
+        std::wstring haystack;
+        if (app.searchPrepared) {
+            name = app.searchName;
+            haystack = app.searchHaystack;
+        } else {
+            buildSearchFields(app, name, haystack);
+        }
+        const int value = scoreWithFields(app, q, name, haystack);
+        if (value >= 0) out.push_back({&app, value});
+    }
+}
+
+std::vector<const AppEntry*> finishScored(std::vector<Scored>& scored) {
+    std::sort(scored.begin(), scored.end(), [](const Scored& a, const Scored& b) {
+        if (a.value != b.value) return a.value > b.value;
+        return a.app->name < b.app->name;
+    });
+    std::vector<const AppEntry*> result;
+    result.reserve(std::min(scored.size(), static_cast<size_t>(50)));
+    for (size_t i = 0; i < scored.size() && i < 50; ++i) result.push_back(scored[i].app);
+    return result;
+}
+
 } // namespace
 
+void prepareSearchIndex(AppEntry& app) {
+    if (app.searchPrepared) return;
+    buildSearchFields(app, app.searchName, app.searchHaystack);
+    app.searchPrepared = true;
+}
+
 std::vector<const AppEntry*> searchApps(const std::wstring& query, const std::vector<AppEntry>& apps) {
-    std::vector<const AppEntry*> result;
-    result.reserve(apps.size());
-    for (const auto& app : apps) {
-        if (score(app, query) >= 0) result.push_back(&app);
-    }
+    std::vector<Scored> scored;
+    collectScored(normalize(query), apps, scored);
+    return finishScored(scored);
+}
 
-    std::sort(result.begin(), result.end(), [&query](const AppEntry* a, const AppEntry* b) {
-        const auto scoreA = score(*a, query);
-        const auto scoreB = score(*b, query);
-        if (scoreA != scoreB) return scoreA > scoreB;
-        return a->name < b->name;
-    });
-
-    if (result.size() > 50) result.resize(50);
-    return result;
+std::vector<const AppEntry*> searchAppsCombined(const std::wstring& query,
+                                                const std::vector<AppEntry>& primary,
+                                                const std::vector<AppEntry>& secondary) {
+    std::vector<Scored> scored;
+    const auto q = normalize(query);
+    collectScored(q, primary, scored);
+    collectScored(q, secondary, scored);
+    return finishScored(scored);
 }

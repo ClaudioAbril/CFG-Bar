@@ -4,15 +4,17 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <atomic>
+#include <chrono>
 #include <cwctype>
 #include <filesystem>
 #include <fstream>
 #include <memory>
 #include <mutex>
-#include <set>
 #include <string>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -87,14 +89,14 @@ bool readString(HKEY key, const wchar_t* name, std::wstring& value) {
     return true;
 }
 
-void addApp(std::vector<AppEntry>& apps, std::set<std::wstring>& seen, AppEntry app) {
+void addApp(std::vector<AppEntry>& apps, std::unordered_set<std::wstring>& seen, AppEntry app) {
     if (app.name.empty()) return;
     if (seen.count(app.id)) return;
     seen.insert(app.id);
     apps.push_back(std::move(app));
 }
 
-void scanStartMenu(const fs::path& dir, std::vector<AppEntry>& apps, std::set<std::wstring>& seen) {
+void scanStartMenu(const fs::path& dir, std::vector<AppEntry>& apps, std::unordered_set<std::wstring>& seen) {
     std::error_code error;
     if (!fs::exists(dir, error)) return;
     for (fs::recursive_directory_iterator it(dir, fs::directory_options::skip_permission_denied, error), end;
@@ -116,7 +118,7 @@ void scanStartMenu(const fs::path& dir, std::vector<AppEntry>& apps, std::set<st
 }
 
 void collectRegistryKey(HKEY root, const wchar_t* subkey,
-                       std::vector<AppEntry>& apps, std::set<std::wstring>& seen) {
+                       std::vector<AppEntry>& apps, std::unordered_set<std::wstring>& seen) {
     HKEY key = nullptr;
     if (RegOpenKeyExW(root, subkey, 0, KEY_READ, &key) != ERROR_SUCCESS) return;
 
@@ -188,7 +190,7 @@ std::vector<std::wstring> split(const std::wstring& value, wchar_t separator) {
     return parts;
 }
 
-void loadConfig(std::vector<AppEntry>& apps, std::set<std::wstring>& seen) {
+void loadConfig(std::vector<AppEntry>& apps, std::unordered_set<std::wstring>& seen) {
     wchar_t modulePath[MAX_PATH];
     const DWORD length = GetModuleFileNameW(nullptr, modulePath, MAX_PATH);
     if (length == 0) return;
@@ -234,34 +236,23 @@ void loadConfig(std::vector<AppEntry>& apps, std::set<std::wstring>& seen) {
     }
 }
 
-bool hasExecutableExtension(const fs::path& path) {
-    std::wstring extension = path.extension().wstring();
-    for (auto& character : extension) character = static_cast<wchar_t>(towlower(character));
-
+bool isExecutableExtension(const std::wstring& extension) {
     return extension == L".exe" || extension == L".com" || extension == L".bat" ||
            extension == L".ps1";
 }
 
-bool looksLikeTextFile(const fs::path& path) {
-    std::ifstream in(path, std::ios::binary);
-    if (!in) return false;
-    char buffer[8192];
-    in.read(buffer, sizeof(buffer));
-    const auto count = static_cast<size_t>(in.gcount());
-    for (size_t i = 0; i < count; ++i) {
-        const unsigned char byte = static_cast<unsigned char>(buffer[i]);
-        if (byte == 0) return false;
-        if (byte == '\n' || byte == '\r' || byte == '\t') continue;
-        if (byte < 0x20 || byte > 0x7E) return false;
-    }
-    return true;
+std::wstring lowerExtension(const fs::path& path) {
+    std::wstring extension = path.extension().wstring();
+    for (auto& character : extension) character = static_cast<wchar_t>(towlower(character));
+    return extension;
 }
 
-bool isExecutableFile(const fs::path& path, const std::wstring& extension) {
+bool isExecutableFile(const fs::path& path, const std::wstring& extension,
+                      const std::wstring& pathString) {
     if (extension == L".com") {
-        const auto name = path.filename().wstring();
-        if (name.find(L'@') != std::wstring::npos) return false;
-        if (path.generic_wstring().find(L"contributors/emails") != std::wstring::npos) return false;
+        if (path.filename().wstring().find(L'@') != std::wstring::npos) return false;
+        if (pathString.find(L"contributors") != std::wstring::npos &&
+            pathString.find(L"emails") != std::wstring::npos) return false;
         return true;
     }
     return true;
@@ -303,20 +294,29 @@ bool shouldSkipDirectory(const fs::path& path) {
 } // namespace
 
 struct DirectoryTracker {
-    std::set<fs::path> canonicalPaths;
-    std::set<fs::path> lexicalPaths;
+    std::unordered_set<std::wstring> canonicalPaths;
+    std::unordered_set<std::wstring> lexicalPaths;
     std::mutex mutex;
 
-    bool mark(const fs::path& path) {
-        std::lock_guard<std::mutex> lock(mutex);
-        const fs::path lexical = fs::absolute(path).lexically_normal();
-        if (!lexicalPaths.insert(lexical).second) return false;
+    static std::wstring keyOf(const fs::path& path) {
+        std::wstring key = path.wstring();
+        for (auto& c : key) c = static_cast<wchar_t>(towlower(c));
+        return key;
+    }
 
+    bool mark(const fs::path& path) {
+        // Canonicalization (syscalls) runs outside the lock; only the hash
+        // inserts are serialized, so workers stop waiting on each other.
+        const fs::path lexical = fs::absolute(path).lexically_normal();
         std::error_code canonicalError;
         const fs::path canonical = fs::weakly_canonical(path, canonicalError);
-        const fs::path key = canonicalError ? lexical : canonical;
-        if (!canonicalPaths.insert(key).second) {
-            lexicalPaths.erase(lexical);
+        const fs::path resolved = canonicalError ? lexical : canonical;
+
+        std::lock_guard<std::mutex> lock(mutex);
+        const std::wstring lexicalKey = keyOf(lexical);
+        if (!lexicalPaths.insert(lexicalKey).second) return false;
+        if (!canonicalPaths.insert(keyOf(resolved)).second) {
+            lexicalPaths.erase(lexicalKey);
             return false;
         }
         return true;
@@ -349,27 +349,45 @@ bool isPermissionError(const std::error_code& error) {
 }
 
 bool scanDirectory(const fs::path& directory, std::vector<AppEntry>& apps,
-                   std::set<std::wstring>& seen, bool& stopped,
+                   std::unordered_set<std::wstring>& seen, bool& stopped,
                    std::atomic<unsigned long long>& indexed,
                    std::shared_ptr<DirectoryTracker> tracker,
                    bool recursive = true,
                    const std::unordered_map<std::wstring, const AppEntry*>* previous = nullptr,
                    std::atomic<unsigned long long>* newApps = nullptr,
                    std::atomic<unsigned long long>* changedApps = nullptr,
-                   std::atomic<unsigned long long>* unchangedApps = nullptr) {
+                   std::atomic<unsigned long long>* unchangedApps = nullptr,
+                   const std::atomic<bool>* cancel = nullptr) {
     // Stack manual: recursive_directory_iterator can stop when it hits an inaccessible folder.
     std::vector<fs::path> pending;
     pending.push_back(directory);
 
     bool complete = true;
+    // Thread-local counters, flushed to the shared atomics once per call.
+    unsigned long long localIndexed = 0;
+    unsigned long long localNew = 0;
+    unsigned long long localChanged = 0;
+    unsigned long long localUnchanged = 0;
+    auto flushCounters = [&]() {
+        if (localIndexed) indexed.fetch_add(localIndexed, std::memory_order_relaxed);
+        if (localNew && newApps) newApps->fetch_add(localNew, std::memory_order_relaxed);
+        if (localChanged && changedApps) changedApps->fetch_add(localChanged, std::memory_order_relaxed);
+        if (localUnchanged && unchangedApps) unchangedApps->fetch_add(localUnchanged, std::memory_order_relaxed);
+        localIndexed = localNew = localChanged = localUnchanged = 0;
+    };
+
     while (!pending.empty() && !stopped) {
+        if (cancel && cancel->load(std::memory_order_relaxed)) {
+            stopped = true;
+            break;
+        }
         const fs::path current = pending.back();
         pending.pop_back();
 
         if (!tracker->mark(current)) continue;
 
-                std::error_code error;
-                        fs::directory_iterator it(current, fs::directory_options::skip_permission_denied, error);
+        std::error_code error;
+        fs::directory_iterator it(current, fs::directory_options::skip_permission_denied, error);
         if (error) {
             if (isPermissionError(error)) continue;
             complete = false;
@@ -380,48 +398,49 @@ bool scanDirectory(const fs::path& directory, std::vector<AppEntry>& apps,
         while (it != end) {
             const fs::path path = it->path();
             std::error_code typeError;
-            if (it->is_directory(typeError)) {
+            const fs::file_status status = it->status(typeError);
+            if (!typeError && fs::is_directory(status)) {
                 if (recursive && !shouldSkipDirectory(path) && !isReparsePoint(path)) {
                     pending.push_back(path);
                 }
-            } else if (it->is_regular_file(typeError)) {
-                indexed.fetch_add(1, std::memory_order_relaxed);
-                if (hasExecutableExtension(path)) {
-                    std::wstring extension = path.extension().wstring();
-                    for (auto& character : extension) character = static_cast<wchar_t>(towlower(character));
-                    if (isExecutableFile(path, extension)) {
-                        const FileMeta meta = readFileMeta(path);
-                        const AppEntry* oldApp = nullptr;
-                        if (previous) {
-                            const auto oldIt = previous->find(path.wstring());
-                            if (oldIt != previous->end()) oldApp = oldIt->second;
-                        }
+            } else if (!typeError && fs::is_regular_file(status)) {
+                ++localIndexed;
+                const std::wstring pathString = path.wstring();
+                const std::wstring extension = lowerExtension(path);
+                if (isExecutableExtension(extension) &&
+                    isExecutableFile(path, extension, pathString)) {
+                    const FileMeta meta = readFileMeta(path);
+                    const AppEntry* oldApp = nullptr;
+                    if (previous) {
+                        const auto oldIt = previous->find(pathString);
+                        if (oldIt != previous->end()) oldApp = oldIt->second;
+                    }
 
-                        const bool unchanged = oldApp != nullptr && meta.valid &&
-                            oldApp->size == meta.size && oldApp->mtime_utc == meta.mtime_utc;
-                        if (unchanged) {
-                            if (unchangedApps) unchangedApps->fetch_add(1, std::memory_order_relaxed);
-                        } else if (oldApp != nullptr) {
-                            if (changedApps) changedApps->fetch_add(1, std::memory_order_relaxed);
-                        } else {
-                            if (newApps) newApps->fetch_add(1, std::memory_order_relaxed);
-                        }
+                    const bool unchanged = oldApp != nullptr && meta.valid &&
+                        oldApp->size == meta.size && oldApp->mtime_utc == meta.mtime_utc;
+                    if (unchanged) {
+                        ++localUnchanged;
+                    } else if (oldApp != nullptr) {
+                        ++localChanged;
+                    } else {
+                        ++localNew;
+                    }
 
-                        AppEntry app;
-                        app.id = L"disk:" + path.wstring();
-                        app.name = path.stem().wstring();
-                        app.target = path.wstring();
-                        app.path = path.wstring();
-                        app.kind = (extension == L".ps1" || extension == L".bat") ? L"script" : L"portable";
-                        app.group = L"Detectados";
-                        app.size = meta.size;
-                        app.mtime_utc = meta.mtime_utc;
-                        addApp(apps, seen, std::move(app));
+                    AppEntry app;
+                    app.id = L"disk:" + pathString;
+                    app.name = path.stem().wstring();
+                    app.target = pathString;
+                    app.path = pathString;
+                    app.kind = (extension == L".ps1" || extension == L".bat") ? L"script" : L"portable";
+                    app.group = L"Detectados";
+                    app.size = meta.size;
+                    app.mtime_utc = meta.mtime_utc;
+                    addApp(apps, seen, std::move(app));
 
-                        if (apps.size() >= 20000) {
-                            stopped = true;
-                            return false;
-                        }
+                    if (apps.size() >= 20000) {
+                        stopped = true;
+                        flushCounters();
+                        return false;
                     }
                 }
             }
@@ -434,6 +453,7 @@ bool scanDirectory(const fs::path& directory, std::vector<AppEntry>& apps,
             }
         }
     }
+    flushCounters();
     return complete && !stopped;
 }
 
@@ -443,7 +463,8 @@ std::vector<AppEntry> discoverExecutables(
     std::atomic<unsigned long long>& newApps,
     std::atomic<unsigned long long>& changedApps,
     std::atomic<unsigned long long>& unchangedApps,
-    bool& complete) {
+    bool& complete,
+    const std::atomic<bool>* cancel) {
     const DWORD drives = GetLogicalDrives();
     std::vector<fs::path> roots;
     for (DWORD drive = 0; drive < 26; ++drive) {
@@ -490,23 +511,28 @@ std::vector<AppEntry> discoverExecutables(
         previousByPath.reserve(previous.size());
         for (const auto& app : previous) previousByPath[app.path] = &app;
 
-        const unsigned workerCount = static_cast<unsigned>(std::min<size_t>(5, std::max<size_t>(1, tasks.size())));
+        const unsigned hardwareThreads = static_cast<unsigned>(std::thread::hardware_concurrency());
+        const unsigned workerCount = static_cast<unsigned>(std::min<size_t>(
+            std::max<size_t>(1, std::min<size_t>(hardwareThreads, 8)), std::max<size_t>(1, tasks.size())));
         std::vector<std::vector<AppEntry>> partial(workerCount);
         std::vector<std::thread> workers;
         std::atomic<bool> scanComplete{true};
+        std::atomic<size_t> nextTask{0};
         workers.reserve(workerCount);
 
         for (unsigned worker = 0; worker < workerCount; ++worker) {
             workers.emplace_back([&, worker] {
                 try {
                     std::vector<AppEntry> localApps;
-                    std::set<std::wstring> localSeen;
+                    std::unordered_set<std::wstring> localSeen;
                     bool stopped = false;
-                    for (size_t index = worker; index < tasks.size() && !stopped; index += workerCount) {
+                    while (!stopped) {
+                        const size_t index = nextTask.fetch_add(1, std::memory_order_relaxed);
+                        if (index >= tasks.size()) break;
                         if (!scanDirectory(tasks[index].root, localApps, localSeen, stopped,
                                            indexed, tracker, tasks[index].recursive,
                                            &previousByPath, &newApps, &changedApps,
-                                           &unchangedApps)) {
+                                           &unchangedApps, cancel)) {
                             scanComplete.store(false, std::memory_order_relaxed);
                         }
                     }
@@ -520,7 +546,7 @@ std::vector<AppEntry> discoverExecutables(
         for (auto& thread : workers) thread.join();
 
         std::vector<AppEntry> apps;
-        std::set<std::wstring> seen;
+        std::unordered_set<std::wstring> seen;
         for (auto& batch : partial) {
             for (auto& app : batch) addApp(apps, seen, std::move(app));
         }
@@ -539,68 +565,84 @@ std::wstring utf8ToWide(const std::string& text) {
     return result;
 }
 
-void loadUwpApps(std::vector<AppEntry>& apps, std::set<std::wstring>& seen) {
-    std::set<std::wstring> existingNames;
+void loadUwpApps(std::vector<AppEntry>& apps, std::unordered_set<std::wstring>& seen) {
+    std::unordered_set<std::wstring> existingNames;
     for (const auto& app : apps) {
         std::wstring name = app.name;
         for (auto& character : name) character = static_cast<wchar_t>(towlower(character));
         existingNames.insert(name);
     }
 
-    const std::string command =
-        "powershell.exe -NoProfile -NonInteractive -Command \""
-        "$ErrorActionPreference='SilentlyContinue'; "
-        "[Console]::OutputEncoding=[Text.Encoding]::UTF8; "
-        "Get-StartApps | Where-Object { $_.AppID -like '*!App' } | "
-        "ForEach-Object { $_.Name + [char]9 + $_.AppID }\"";
+    // PowerShell (Get-StartApps) is slow (~1s); cache the raw list for 10 min.
+    struct UwpEntry { std::wstring displayName; std::wstring appId; };
+    static std::vector<UwpEntry> cache;
+    static std::chrono::steady_clock::time_point cacheTime{};
+    constexpr auto kUwpCacheTTL = std::chrono::minutes(10);
+    if (cache.empty() || std::chrono::steady_clock::now() - cacheTime > kUwpCacheTTL) {
+        const std::string command =
+            "powershell.exe -NoProfile -NonInteractive -Command \""
+            "$ErrorActionPreference='SilentlyContinue'; "
+            "[Console]::OutputEncoding=[Text.Encoding]::UTF8; "
+            "Get-StartApps | Where-Object { $_.AppID -like '*!App' } | "
+            "ForEach-Object { $_.Name + [char]9 + $_.AppID }\"";
 
-    FILE* pipe = _popen(command.c_str(), "r");
-    if (pipe == nullptr) return;
+        FILE* pipe = _popen(command.c_str(), "r");
+        if (pipe == nullptr) return;
 
-    auto processLine = [&](std::string line) {
-        while (!line.empty() && (line.back() == '\r' || line.back() == '\n')) line.pop_back();
-        const auto tab = line.find('\t');
-        if (tab == std::string::npos) return;
-        const std::string nameText = line.substr(0, tab);
-        const std::string idText = line.substr(tab + 1);
-        if (nameText.empty() || idText.empty()) return;
+        std::vector<UwpEntry> parsed;
+        auto processLine = [&](std::string line) {
+            while (!line.empty() && (line.back() == '\r' || line.back() == '\n')) line.pop_back();
+            const auto tab = line.find('\t');
+            if (tab == std::string::npos) return;
+            const std::string nameText = line.substr(0, tab);
+            const std::string idText = line.substr(tab + 1);
+            if (nameText.empty() || idText.empty()) return;
+            const std::wstring displayName = trim(utf8ToWide(nameText));
+            const std::wstring appId = trim(utf8ToWide(idText));
+            if (displayName.empty() || appId.empty()) return;
+            parsed.push_back({displayName, appId});
+        };
 
-        const std::wstring displayName = trim(utf8ToWide(nameText));
-        std::wstring appId = trim(utf8ToWide(idText));
-        if (displayName.empty() || appId.empty()) return;
-        std::wstring key = displayName;
+        std::string line;
+        char buffer[4096];
+        while (fgets(buffer, sizeof(buffer), pipe) != nullptr) {
+            line += buffer;
+            const auto newline = line.find('\n');
+            if (newline != std::string::npos) {
+                processLine(line.substr(0, newline));
+                line.clear();
+            }
+        }
+        if (!line.empty()) processLine(line);
+        _pclose(pipe);
+
+        if (!parsed.empty()) {
+            cache = std::move(parsed);
+            cacheTime = std::chrono::steady_clock::now();
+        }
+    }
+
+    for (const auto& entry : cache) {
+        std::wstring key = entry.displayName;
         for (auto& character : key) character = static_cast<wchar_t>(towlower(character));
-        if (existingNames.count(key) != 0) return;
+        if (existingNames.count(key) != 0) continue;
 
         AppEntry app;
-        app.id = L"uwp:" + appId;
-        app.name = displayName;
+        app.id = L"uwp:" + entry.appId;
+        app.name = entry.displayName;
         app.target = L"explorer.exe";
         app.command = L"explorer.exe";
-        app.args = {L"shell:AppsFolder\\" + appId};
+        app.args = {L"shell:AppsFolder\\" + entry.appId};
         app.kind = L"store";
         app.group = L"Apps de Windows";
         app.publisher = L"Microsoft Store";
         addApp(apps, seen, std::move(app));
-    };
-
-    std::string line;
-    char buffer[4096];
-    while (fgets(buffer, sizeof(buffer), pipe) != nullptr) {
-        line += buffer;
-        const auto newline = line.find('\n');
-        if (newline != std::string::npos) {
-            processLine(line.substr(0, newline));
-            line.clear();
-        }
     }
-    if (!line.empty()) processLine(line);
-    _pclose(pipe);
 }
 
 std::vector<AppEntry> discoverApps() {
     std::vector<AppEntry> apps;
-    std::set<std::wstring> seen;
+    std::unordered_set<std::wstring> seen;
 
     const auto appData = std::getenv("APPDATA");
     const auto programData = std::getenv("ProgramData");
@@ -618,4 +660,24 @@ std::vector<AppEntry> discoverApps() {
     loadConfig(apps, seen);
     loadUwpApps(apps, seen);
     return apps;
+}
+
+bool scanTestRoot(const fs::path& root,
+                  std::vector<AppEntry>& apps,
+                  const std::vector<AppEntry>& previous,
+                  std::atomic<unsigned long long>& indexed,
+                  std::atomic<unsigned long long>& newApps,
+                  std::atomic<unsigned long long>& changedApps,
+                  std::atomic<unsigned long long>& unchangedApps,
+                  const std::atomic<bool>* cancel) {
+    std::unordered_map<std::wstring, const AppEntry*> previousByPath;
+    previousByPath.reserve(previous.size());
+    for (const auto& app : previous) previousByPath[app.path] = &app;
+
+    std::unordered_set<std::wstring> seen;
+    bool stopped = false;
+    return scanDirectory(root, apps, seen, stopped, indexed,
+                         std::make_shared<DirectoryTracker>(), true,
+                         &previousByPath, &newApps, &changedApps, &unchangedApps,
+                         cancel);
 }

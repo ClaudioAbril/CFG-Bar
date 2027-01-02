@@ -53,6 +53,7 @@ bool loadDiskCache(const std::filesystem::path& dbPath,
                    std::time_t& scanTime) {
     std::error_code error;
     if (!fs::exists(dbPath, error)) return false;
+    apps.clear();
 
     sqlite3* db = nullptr;
     if (sqlite3_open_v2(toUtf8(dbPath).c_str(), &db, SQLITE_OPEN_READONLY, nullptr) != SQLITE_OK) {
@@ -77,6 +78,8 @@ bool loadDiskCache(const std::filesystem::path& dbPath,
             std::wstring schema;
             if (value != nullptr) schema = fromUtf8(reinterpret_cast<const char*>(value));
             if (schema == L"1") {
+                sqlite3_finalize(statement);
+                statement = nullptr;
                 if (sqlite3_prepare_v2(db, "SELECT value FROM meta WHERE key = 'scan_time'", -1, &statement, nullptr) == SQLITE_OK) {
                     if (sqlite3_step(statement) == SQLITE_ROW) {
                         const auto value = sqlite3_column_int64(statement, 0);
@@ -140,6 +143,9 @@ bool saveDiskCache(const std::filesystem::path& dbPath,
         fs::create_directories(dbPath.parent_path(), error);
     }
 
+    // Delta update in place: one transaction upserts only the rows in the
+    // current scan and removes stale ones. Unchanged rows keep their pages,
+    // and a failure rolls back to the previous good cache.
     sqlite3* db = nullptr;
     if (sqlite3_open_v2(toUtf8(dbPath).c_str(), &db,
                        SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, nullptr) != SQLITE_OK) {
@@ -156,19 +162,19 @@ bool saveDiskCache(const std::filesystem::path& dbPath,
     };
 
     if (run("BEGIN IMMEDIATE")) {
-        if (run("DROP TABLE IF EXISTS apps; "
-                 "DROP TABLE IF EXISTS meta; "
-                 "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL); "
-                 "CREATE TABLE apps (id TEXT PRIMARY KEY, name TEXT NOT NULL, "
-                 "path TEXT NOT NULL UNIQUE, kind TEXT NOT NULL, grp TEXT NOT NULL, "
-                 "size INTEGER NOT NULL DEFAULT 0, mtime_utc INTEGER NOT NULL DEFAULT 0);")) {
-            const std::string meta = "INSERT INTO meta(key, value) VALUES('schema', '1'); "
-                                    "INSERT INTO meta(key, value) VALUES('scan_time', " +
-                                    std::to_string(static_cast<long long>(std::time(nullptr))) + ");";
+        if (run("CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL); "
+                "CREATE TABLE IF NOT EXISTS apps (id TEXT PRIMARY KEY, name TEXT NOT NULL, "
+                "path TEXT NOT NULL UNIQUE, kind TEXT NOT NULL, grp TEXT NOT NULL, "
+                "size INTEGER NOT NULL DEFAULT 0, mtime_utc INTEGER NOT NULL DEFAULT 0); "
+                "CREATE TEMP TABLE current_ids (id TEXT PRIMARY KEY);")) {
+            const std::string meta =
+                "INSERT OR REPLACE INTO meta(key, value) VALUES('schema', '1'); "
+                "INSERT OR REPLACE INTO meta(key, value) VALUES('scan_time', " +
+                std::to_string(static_cast<long long>(std::time(nullptr))) + ");";
             if (run(meta)) {
                 sqlite3_stmt* statement = nullptr;
                 const char* insert =
-                    "INSERT INTO apps(id, name, path, kind, grp, size, mtime_utc) "
+                    "INSERT OR REPLACE INTO apps(id, name, path, kind, grp, size, mtime_utc) "
                     "VALUES(?, ?, ?, ?, ?, ?, ?)";
                 if (sqlite3_prepare_v2(db, insert, -1, &statement, nullptr) == SQLITE_OK) {
                     bool inserted = true;
@@ -189,8 +195,36 @@ bool saveDiskCache(const std::filesystem::path& dbPath,
                         sqlite3_clear_bindings(statement);
                     }
                     sqlite3_finalize(statement);
-                    if (inserted && run("COMMIT")) ok = true;
-                    else run("ROLLBACK");
+                    if (inserted) {
+                        // Mark current ids, then drop rows that no longer exist.
+                        sqlite3_stmt* idStatement = nullptr;
+                        if (sqlite3_prepare_v2(db, "INSERT INTO current_ids(id) VALUES(?)",
+                                               -1, &idStatement, nullptr) == SQLITE_OK) {
+                            bool marked = true;
+                            for (const auto& app : apps) {
+                                if (app.path.empty()) continue;
+                                sqlite3_bind_text(idStatement, 1, toUtf8(app.id).c_str(), -1, SQLITE_TRANSIENT);
+                                if (sqlite3_step(idStatement) != SQLITE_DONE) {
+                                    marked = false;
+                                    break;
+                                }
+                                sqlite3_reset(idStatement);
+                                sqlite3_clear_bindings(idStatement);
+                            }
+                            sqlite3_finalize(idStatement);
+                            if (marked && run("DELETE FROM apps WHERE id NOT IN (SELECT id FROM current_ids); "
+                                              "DROP TABLE current_ids;")) {
+                                if (run("COMMIT")) ok = true;
+                                else run("ROLLBACK");
+                            } else {
+                                run("ROLLBACK");
+                            }
+                        } else {
+                            run("ROLLBACK");
+                        }
+                    } else {
+                        run("ROLLBACK");
+                    }
                 } else {
                     run("ROLLBACK");
                 }
